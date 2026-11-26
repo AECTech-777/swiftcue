@@ -1,0 +1,47 @@
+{
+  "name": "@swiftcue/desktop",
+  "productName": "SwiftCue",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "SwiftCue for Windows.",
+  "main": "out/main/index.cjs",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/esbuild.mjs && vite build",
+    "start": "electron .",
+    "exe": "npm run build && electron-builder --win portable"
+  },
+  "devDependencies": {
+    "@swiftcue/app": "*",
+    "@vitejs/plugin-react": "^6.3.0",
+    "electron": "45.4.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "vite": "^8.3.8"
+  },
+  "build": {
+    "appId": "com.swiftcue.desktop",
+    "productName": "SwiftCue",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**/*",
+      "!out/**/*.map",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        "portable"
+      ],
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "SwiftCue.exe"
+    }
+  }
+}

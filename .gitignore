@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+out/
+release/
+release-0.1-old/
+*.tsbuildinfo
+.vite/
+.cache/
+
+# Test output (screenshots, throwaway profiles, downloaded model cache)
+tests/e2e/.output/
+coverage/
+.electron-test/
+
+# Secrets and local config. The server reads DEEPGRAM_API_KEY from the environment.
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+*.p12
+
+# Editor, OS and tool state
+.claude/settings.local.json
+.claude/*.lock
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+*.log

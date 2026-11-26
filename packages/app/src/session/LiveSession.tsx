@@ -1,0 +1,354 @@
+import {
+  detectQuestion,
+  isFollowUp,
+  LocalPipeline,
+  matchRoutine,
+  missingRoutine,
+  type RoutineAnswer,
+  type Snapshot,
+  type Speaker,
+  type Story,
+} from "@swiftcue/engine";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import type { Channel } from "../audio/channel";
+import { usePlatform } from "../platform";
+import type { AppSettings } from "../settings/model";
+import type { TranscriptEvent } from "../transcribe/types";
+import { AlertIcon, ChipIcon, LiveIcon, MicIcon, ResetIcon, ReturnIcon, SpeakerIcon, StopIcon } from "../ui/icons";
+import { CodePane, CueCard } from "./CueCard";
+import { useAudioSession, type AudioSessionState } from "./useAudioSession";
+
+interface Line {
+  id: string;
+  speaker: Speaker;
+  text: string;
+  at: number;
+}
+
+const MAX_LINES = 200;
+
+export function LiveSession({
+  hidden,
+  stories,
+  routine,
+  settings,
+  onListening,
+  onOpenSettings,
+}: {
+  hidden: boolean;
+  stories: Story[];
+  routine: RoutineAnswer[];
+  settings: AppSettings;
+  onListening: (on: boolean) => void;
+  onOpenSettings: () => void;
+}) {
+  const platform = usePlatform();
+  const pipeline = useRef(new LocalPipeline());
+  const [snap, setSnap] = useState<Snapshot>(pipeline.current.snapshot());
+  const [lines, setLines] = useState<Line[]>([]);
+  const [partials, setPartials] = useState<Partial<Record<Speaker, string>>>({});
+  const [draft, setDraft] = useState("");
+  const askRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLOListElement>(null);
+
+  useEffect(() => setSnap(pipeline.current.setStories(stories)), [stories]);
+  useEffect(() => setSnap(pipeline.current.setRoutine(routine)), [routine]);
+
+  function onTranscript(event: TranscriptEvent) {
+    const speaker = speakerFor(event.channel, pipeline.current.snapshot(), event.text);
+    const now = performance.now();
+    if (event.final) {
+      setSnap(pipeline.current.pushFinal(speaker, event.text, now));
+      setPartials((current) => ({ ...current, [speaker]: undefined }));
+      addLine(speaker, event.text);
+    } else {
+      setSnap(pipeline.current.pushPartial(speaker, event.text, now));
+      setPartials((current) => ({ ...current, [speaker]: event.text }));
+    }
+  }
+
+  const { state, start, stop } = useAudioSession(settings, onTranscript);
+  const active = state.phase !== "idle" && state.phase !== "error";
+
+  useEffect(() => {
+    onListening(active);
+  }, [active, onListening]);
+
+  useEffect(() => {
+    if (active && snap.state === "idle") setSnap(pipeline.current.markListening());
+  }, [active, snap.state]);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [lines, partials]);
+
+  useEffect(() => {
+    if (hidden) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "l") {
+        event.preventDefault();
+        void toggle();
+      } else if (key === "k") {
+        event.preventDefault();
+        askRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  function addLine(speaker: Speaker, text: string) {
+    setLines((current) => [...current.slice(-(MAX_LINES - 1)), { id: crypto.randomUUID(), speaker, text, at: Date.now() }]);
+  }
+
+  async function toggle() {
+    if (active) await stop();
+    else await start();
+  }
+
+  function ask(event: FormEvent) {
+    event.preventDefault();
+    const question = draft.trim();
+    if (!question) return;
+    setSnap(pipeline.current.pushFinal("interviewer", question));
+    addLine("interviewer", question);
+    setDraft("");
+  }
+
+  function clear() {
+    setSnap(pipeline.current.reset());
+    setLines([]);
+    setPartials({});
+    if (active) setSnap(pipeline.current.markListening());
+  }
+
+  const confirmed = stories.filter((story) => story.confirmed).length;
+  const blank = missingRoutine(routine).length;
+  const readiness = [
+    { ok: confirmed > 0, text: confirmed > 0 ? `${confirmed} confirmed ${confirmed === 1 ? "story" : "stories"}` : "No confirmed stories yet" },
+    { ok: blank === 0, text: blank === 0 ? "Required answers written" : `${blank} required ${blank === 1 ? "answer is" : "answers are"} blank` },
+    {
+      ok: true,
+      text: settings.mode === "cloud" ? "Cloud transcription" : `Local Whisper ${settings.localModel}`,
+    },
+  ];
+  const liveLines = (Object.entries(partials) as Array<[Speaker, string | undefined]>).filter(([, text]) => text);
+
+  return (
+    <section className="page" hidden={hidden} aria-label="Live session">
+      <header className="page-head">
+        <div className="page-title">
+          <h1>Live session</h1>
+          <p>{sourceSummary(settings, platform.systemAudio)}</p>
+        </div>
+        <div className="page-actions">
+          <StatusPill state={state} snap={snap} />
+          {active ? <AudioChips state={state} /> : null}
+          <button type="button" className="btn ghost" onClick={clear} title="Clear the card and transcript">
+            <ResetIcon />
+            Clear
+          </button>
+          <button
+            type="button"
+            className={active ? "btn live lg" : "btn primary lg"}
+            onClick={() => void toggle()}
+            disabled={state.phase === "starting"}
+            data-testid="listen"
+          >
+            {active ? <StopIcon /> : <LiveIcon />}
+            {active ? "Stop listening" : "Start listening"}
+            <kbd>Ctrl L</kbd>
+          </button>
+        </div>
+      </header>
+
+      <div className="page-body">
+        {state.phase === "error" ? (
+          <div className="notice error" role="alert" style={{ marginBottom: 16 }} data-testid="session-error">
+            <AlertIcon />
+            <span className="grow">{state.error}</span>
+            <button type="button" className="btn sm" onClick={onOpenSettings}>
+              Settings
+            </button>
+          </div>
+        ) : null}
+        {state.phase === "loading" ? (
+          <div className="notice" style={{ marginBottom: 16 }} data-testid="model-loading">
+            <ChipIcon />
+            <span className="grow">
+              {state.detail || "Loading the local speech model"}. The first time, the model downloads once.
+            </span>
+            {state.progress !== null ? (
+              <span className="progress">
+                <i style={{ width: `${Math.round(state.progress * 100)}%` }} />
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div className="session-grid">
+          <div className="session-main">
+            <CueCard cue={snap.cue} early={snap.early} readiness={readiness} />
+            <CodePane cue={snap.cue} />
+          </div>
+          <div className="session-side">
+            <section className="card transcript" aria-label="Transcript">
+              <header className="card-head">
+                <LiveIcon />
+                Transcript
+                <span className="spacer" />
+                <span className="faint" style={{ fontWeight: 400 }}>
+                  {lines.length > 0 ? `${lines.length} ${lines.length === 1 ? "line" : "lines"}` : ""}
+                </span>
+              </header>
+              <ol className="transcript-list" ref={listRef} data-testid="transcript">
+                {lines.length === 0 && liveLines.length === 0 ? (
+                  <li className="empty-state">
+                    <MicIcon />
+                    <div>
+                      {active
+                        ? "Listening. Words appear here as they are spoken."
+                        : "Start listening, or type a question below."}
+                    </div>
+                  </li>
+                ) : null}
+                {lines.map((line) => (
+                  <li key={line.id} className={`line ${line.speaker}`}>
+                    <span className="who">
+                      {line.speaker === "interviewer" ? "Interviewer" : "You"}
+                      <span className="when">{clock(line.at)}</span>
+                    </span>
+                    <span className="what">{line.text}</span>
+                  </li>
+                ))}
+                {liveLines.map(([speaker, text]) => (
+                  <li key={`partial-${speaker}`} className={`line ${speaker} partial`} data-testid="partial">
+                    <span className="who">{speaker === "interviewer" ? "Interviewer" : "You"}</span>
+                    <span className="what">{text}</span>
+                  </li>
+                ))}
+              </ol>
+            </section>
+            {snap.speech && snap.speech.flags.length > 0 ? (
+              <section className="card" aria-label="Delivery">
+                <header className="card-head">
+                  <AlertIcon />
+                  Delivery
+                </header>
+                <ul className="card-body flags" data-testid="flags">
+                  {snap.speech.flags.map((flag) => (
+                    <li key={`${flag.kind}-${flag.detail}`} className="flag">
+                      {flag.detail}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+          </div>
+        </div>
+      </div>
+
+      <form className="askbar" onSubmit={ask}>
+        <ReturnIcon />
+        <input
+          ref={askRef}
+          aria-label="Type a question"
+          value={draft}
+          placeholder="Type a question the microphone missed"
+          onChange={(event) => setDraft(event.target.value)}
+        />
+        <kbd>Ctrl K</kbd>
+        <button type="submit" className="btn primary" disabled={!draft.trim()}>
+          Show cue
+        </button>
+      </form>
+    </section>
+  );
+}
+
+function speakerFor(channel: Channel, snap: Snapshot, text: string): Speaker {
+  if (channel === "interviewer") return "interviewer";
+  if (channel === "you") return "candidate";
+  // One microphone hears both people: decide from the words and the session state.
+  if (snap.state !== "ready") return "interviewer";
+  if (matchRoutine(text) || isFollowUp(text) || detectQuestion(text).isQuestion) return "interviewer";
+  return "candidate";
+}
+
+function StatusPill({ state, snap }: { state: AudioSessionState; snap: Snapshot }) {
+  const timer = useTimer(state.startedAt);
+  if (state.phase === "starting") return <Pill tone="accent" text={state.detail || "Starting"} />;
+  if (state.phase === "loading") return <Pill tone="accent" text="Loading model" />;
+  if (state.phase === "reconnecting") return <Pill tone="warn" text="Reconnecting" />;
+  if (state.phase === "error") return <Pill tone="danger" text="Not listening" />;
+  if (state.phase === "live") {
+    const text = snap.early ? "Early cue" : snap.state === "hearing" ? "Hearing a question" : "Listening";
+    return <Pill tone={snap.early ? "accent" : "live"} text={text} timer={timer} />;
+  }
+  if (snap.cue?.status === "ready") return <Pill tone="live" text="Cue ready" />;
+  if (snap.cue?.status === "missing") return <Pill tone="warn" text="Answer missing" />;
+  if (snap.cue?.status === "no_story") return <Pill tone="warn" text="No story on file" />;
+  return <Pill tone="" text="Ready" />;
+}
+
+function Pill({ tone, text, timer }: { tone: string; text: string; timer?: string }) {
+  return (
+    <span className={`pill ${tone}`} data-testid="status">
+      <span className="dot" />
+      {text}
+      {timer ? <span className="timer">{timer}</span> : null}
+    </span>
+  );
+}
+
+function AudioChips({ state }: { state: AudioSessionState }) {
+  return (
+    <div className="audio-chips">
+      {state.channels.map((channel) => (
+        <span key={channel} className="audio-chip" data-testid={`chip-${channel}`}>
+          {channel === "interviewer" ? <SpeakerIcon /> : <MicIcon />}
+          {channel === "interviewer" ? "Interviewer" : channel === "you" ? "You" : "Room"}
+          <Meter level={state.levels[channel] ?? 0} />
+        </span>
+      ))}
+    </div>
+  );
+}
+
+const BARS = [0.004, 0.012, 0.03, 0.07, 0.14];
+
+function Meter({ level }: { level: number }) {
+  return (
+    <span className="meter" aria-hidden="true">
+      {BARS.map((threshold, index) => (
+        <i key={threshold} className={level >= threshold ? "on" : ""} style={{ height: `${4 + index * 2.5}px` }} />
+      ))}
+    </span>
+  );
+}
+
+function useTimer(startedAt: number | null): string {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!startedAt) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+  if (!startedAt) return "";
+  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function clock(at: number): string {
+  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function sourceSummary(settings: AppSettings, systemAudio: "loopback" | "share"): string {
+  const engine = settings.mode === "cloud" ? "Cloud" : `Local · Whisper ${settings.localModel}`;
+  if (settings.interviewerSource === "microphone") return `${engine} · one microphone for the room`;
+  const call = systemAudio === "loopback" ? "PC audio" : "shared tab";
+  return `${engine} · ${call}${settings.captureMic ? " + your mic" : ""}`;
+}

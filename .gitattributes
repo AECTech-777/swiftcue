@@ -1,0 +1,7 @@
+# Store text with LF in the repo; check out with the platform's native endings.
+* text=auto
+
+# Never touch binary test fixtures or images.
+*.wav binary
+*.png binary
+*.ico binary
