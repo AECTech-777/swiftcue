@@ -14,4 +14,5 @@ if (host !== "127.0.0.1" && host !== "localhost" && !config.clientKey) {
 serve({ fetch: createApp(config).fetch, hostname: host, port }, (info) => {
   console.log(`SwiftCue server on http://${host}:${info.port}`);
   console.log(config.deepgramApiKey ? "Cloud transcription: ready" : "Cloud transcription: off (set DEEPGRAM_API_KEY)");
+  console.log(config.anthropicApiKey ? "Cloud AI answers: ready" : "Cloud AI answers: off (set ANTHROPIC_API_KEY)");
 });

@@ -8,7 +8,7 @@ npm test
 npm run e2e
 ```
 
-**Unit tests (31):**
+**Unit tests (52):**
 
 - Engine (16): question detection, story matching, the confirm rules, the "Do not claim" guard, follow-ups, speech checks, and no network calls.
 - Audio and transcription (9):
@@ -16,21 +16,34 @@ npm run e2e
   - Voice-activity segmenting, including someone already talking when listening starts and very long speech.
   - Whisper caption filtering and settings validation.
   - A cloud round-trip against a mock Deepgram: token, bearer auth, query parameters, PCM bytes, transcripts, clean close.
-- Server (6): token grant, the key never echoed, errors, client key, rate limit, CORS.
+- AI answers (13):
+  - Early starts, refreshes and keeps; cancellation; stale words never leaking into a new answer; which lines count as questions.
+  - Profile building and document validation.
+  - SSE parsing.
+  - Cloud answers through the real server and the official SDK; local answers through a mock of Ollama.
+- Server (14):
+  - Speech tokens, CORS, rate limits.
+  - Answers stream through the official Anthropic SDK to a mock Messages API. The request carries `effort: low`, a cached system prompt that stays byte-identical across questions, and `fallbacks: "default"` (none for Haiku).
+  - Refusals and API errors are reported clearly, and the upstream request is cancelled when the app stops reading.
+  - Bad input is rejected before Claude is called.
 
 **End to end (`npm run e2e`):** drives the built app over the DevTools protocol, with real spoken audio from `tests/e2e/fixtures/question.wav` as the microphone.
 
 | Scenario | What it proves |
 | --- | --- |
 | `ui` | Keyboard navigation, Settings switches, a typed coding question shows the code pane |
-| `cloud` | Mic audio streamed as 16-bit PCM, an early cue while the question is still arriving, the final cue, the "Do not claim" warning, a clean close, a clear error when the server is down |
-| `local` | Whisper downloads and loads, transcribes the spoken question, builds the cue |
+| `cloud` | Mic audio streamed as 16-bit PCM, an early cue while the question is still arriving, the final cue, the "Do not claim" warning. The AI answer streams from Claude through the server, starts early, is grounded in the resume and story, and shows time to first words. Also a clean close, and a clear error when the server is down. |
+| `local` | Whisper downloads and loads, transcribes the spoken question, builds the cue; Ollama answers from the same profile |
+| `documents` | A real PDF and Word file are uploaded through the file input, read on the device, typed by name, counted, and kept after a reload |
 | `loopback` | System audio opens with no picker, or fails with a clear message |
-| `web` / `webdev` | The browser build and the dev server: cloud through CORS, and local Whisper |
+| `web` / `webdev` | The browser build and the dev server: cloud transcription and AI answers through CORS, and local Whisper |
 
 Run one scenario with `npx tsx tests/e2e/run.ts cloud`.
 
-The e2e run cannot check that loopback captures real call audio when the machine has no sound output device. Check that by hand (step 4 below).
+The e2e run cannot check two things on a machine like the build PC, so check them by hand:
+
+- Loopback carries real call audio when the machine has a sound output device (step 4 below).
+- The real Claude API accepts the request (step 10 below). The tests use a faithful mock.
 
 ## Manual
 
@@ -55,3 +68,10 @@ Run `npm run server` (with `DEEPGRAM_API_KEY` set) and `npm run dev`, or use `np
 7. **In person.** Set Interviewer = **Microphone** and ask a question out loud. The single **Room** meter moves, and the question becomes the cue.
 8. **Errors.** Stop the server and start listening in cloud mode: the error says the server could not be reached. Pull the microphone mid-session: the error says the microphone stopped.
 9. **Web.** Run `npm run dev:web` and use Chromium. Listening with call audio asks you to pick a tab; leaving "Share tab audio" off gives a clear message.
+10. **Real AI answers (cloud).** Set `ANTHROPIC_API_KEY` on the server and add your resume on **Documents**. Ask a question you have a confirmed story for.
+
+    Expected:
+    - The AI answer starts within about a second and names that story's facts.
+    - On a second question, the server log line for that answer shows `cache read` above 0.
+    - Asking about something not in your profile gives an honest "closest experience" answer, not invented experience.
+11. **Local AI.** Install Ollama and run `ollama pull llama3.2`. In Settings → Local, choose **Check**; it lists the model. Ask a question: the answer comes from Ollama.

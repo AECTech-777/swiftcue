@@ -76,7 +76,25 @@ Rules:
   - 31 unit tests.
   - An e2e suite that plays real speech through Chromium's fake microphone into the built desktop and web apps, in both modes.
 
-### Phase 3: AI answers
+### Phase 3: AI answers (done)
+
+- **`AnswerProvider` interface:**
+  - Cloud: Claude through `POST /v1/answer` on the server, streamed to the app as server-sent events. Uses the official SDK, `claude-opus-5-5` by default (Sonnet 5.5 and Haiku 5.5 in Settings), `effort: low`, and server-side refusal fallback.
+  - Local: Ollama's `/api/chat`, with a 16K context.
+- **One shared prompt** (`packages/shared/src/answer.ts`):
+  - Rules forbid invented experience and anything on a "Do not claim" list.
+  - The profile holds enabled documents, confirmed stories and written answers, in a deterministic order, so the system prompt is cached (Anthropic prompt caching; Ollama's prefix cache).
+  - Recent transcript and the matched story give context for follow-ups.
+- **Early starts:** begin from a partial question once it has 3 or more meaningful words; restart at most twice if the question changes; keep the answer when the finished question matches. An answer is cancelled upstream as soon as it is superseded.
+- **Documents page:** PDF (pdf.js), Word (mammoth) and text files, all parsed on the device, plus paste. Each has a kind and a "Use in answers" switch.
+- **UI:**
+  - An AI answer card next to the cue: streaming text, model tag, "Started early", time to first words, Stop and Regenerate.
+  - An AI section in Settings: on/off, Claude model, Ollama address and model.
+- **Tests:**
+  - 52 unit tests.
+  - 40 e2e checks, including real speech feeding a streamed answer in cloud, local and web, and real PDF/DOCX uploads.
+
+### Phase 3 plan (for reference)
 
 - **`AnswerProvider` interface:**
   - Cloud: a streaming proxy in `apps/server`, multi-model, with Claude as the default.

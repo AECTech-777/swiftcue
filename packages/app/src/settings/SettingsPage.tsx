@@ -1,10 +1,11 @@
-import type { HealthResponse } from "@swiftcue/shared";
+import { CLOUD_MODELS, type HealthResponse } from "@swiftcue/shared";
+import { listOllamaModels } from "../answer/providers";
 import { useEffect, useState } from "react";
 import { usePlatform } from "../platform";
 import { isHttpUrl, type AppSettings, type LocalModel } from "./model";
 import type { TranscriberStatus } from "../transcribe/types";
 import { preloadLocalModel } from "../transcribe/whisper";
-import { AlertIcon, CheckIcon, ChipIcon, CloudIcon, DownloadIcon, MicIcon, ShieldIcon, SpeakerIcon } from "../ui/icons";
+import { AlertIcon, CheckIcon, ChipIcon, CloudIcon, DownloadIcon, MicIcon, ShieldIcon, SparkIcon, SpeakerIcon } from "../ui/icons";
 import { Segmented, Switch } from "../ui/Switch";
 
 type Check = { state: "idle" | "checking" } | { state: "ok" | "warn" | "error"; text: string };
@@ -27,6 +28,32 @@ export function SettingsPage({
     text: "",
   });
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
+  const [ollamaDraft, setOllamaDraft] = useState(settings.ollamaUrl);
+  const [ollama, setOllama] = useState<{ state: "idle" | "checking" | "ok" | "error"; models: string[]; text: string }>({
+    state: "idle",
+    models: [],
+    text: "",
+  });
+
+  async function checkOllama() {
+    const url = ollamaDraft.trim().replace(/\/+$/, "");
+    if (!isHttpUrl(url)) {
+      setOllama({ state: "error", models: [], text: "Enter an http:// address, usually http://127.0.0.1:11434." });
+      return;
+    }
+    onChange({ ollamaUrl: url });
+    setOllama((o) => ({ ...o, state: "checking" }));
+    try {
+      const models = await listOllamaModels(url);
+      setOllama(
+        models.length
+          ? { state: "ok", models, text: `Ollama is running with ${models.length} ${models.length === 1 ? "model" : "models"}.` }
+          : { state: "error", models, text: "Ollama is running but has no models. Run: ollama pull llama3.2" },
+      );
+    } catch {
+      setOllama({ state: "error", models: [], text: `Ollama is not running at ${url}. Install it from ollama.com, then start it.` });
+    }
+  }
 
   useEffect(() => setServerDraft(settings.serverUrl), [settings.serverUrl]);
 
@@ -52,10 +79,11 @@ export function SettingsPage({
     try {
       const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(5000) });
       const body = (await res.json()) as HealthResponse;
+      const missing = [body.stt ? "" : "DEEPGRAM_API_KEY (transcription)", body.ai ? "" : "ANTHROPIC_API_KEY (AI answers)"].filter(Boolean);
       setCheck(
-        body.stt
-          ? { state: "ok", text: `Connected. Cloud transcription is ready (server ${body.version}).` }
-          : { state: "warn", text: "The server is up, but DEEPGRAM_API_KEY is not set on it." },
+        missing.length === 0
+          ? { state: "ok", text: `Connected. Cloud transcription and AI answers are ready (server ${body.version}).` }
+          : { state: "warn", text: `The server is up, but ${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not set on it.` },
       );
     } catch {
       setCheck({ state: "error", text: `No SwiftCue server answered at ${url}.` });
@@ -87,15 +115,15 @@ export function SettingsPage({
           <section className="card" aria-label="Transcription">
             <header className="card-head">
               {settings.mode === "cloud" ? <CloudIcon /> : <ChipIcon />}
-              Transcription
+              Mode and transcription
             </header>
             <div className="setting-row">
               <div className="label">
                 <strong>Mode</strong>
                 <span>
                   {settings.mode === "cloud"
-                    ? "Fastest and most accurate. Audio streams to Deepgram through your SwiftCue server."
-                    : "Runs Whisper on this device. Audio never leaves it."}
+                    ? "Fastest and most accurate: Deepgram transcription and Claude answers, through your SwiftCue server."
+                    : "Whisper transcription and Ollama answers on this device. Nothing leaves it."}
                 </span>
               </div>
               <div className="control">
@@ -200,6 +228,93 @@ export function SettingsPage({
             )}
           </section>
 
+          <section className="card" aria-label="AI answers">
+            <header className="card-head">
+              <SparkIcon />
+              AI answers
+            </header>
+            <div className="setting-row">
+              <div className="label">
+                <strong>Generate answers</strong>
+                <span>Writes an answer to each interviewer question from your documents, confirmed stories and written answers. It never invents experience.</span>
+              </div>
+              <div className="control">
+                <Switch label="Generate answers" checked={settings.aiEnabled} onChange={(aiEnabled) => onChange({ aiEnabled })} />
+              </div>
+            </div>
+            {settings.mode === "cloud" ? (
+              <div className="setting-row">
+                <div className="label">
+                  <strong>Claude model</strong>
+                  <span>{CLOUD_MODELS.find((model) => model.id === settings.cloudModel)?.note ?? ""}. Uses your SwiftCue server's Anthropic key.</span>
+                </div>
+                <div className="control">
+                  <Segmented
+                    label="Claude model"
+                    value={settings.cloudModel}
+                    disabled={!settings.aiEnabled}
+                    onChange={(cloudModel) => onChange({ cloudModel })}
+                    options={CLOUD_MODELS.map((model) => ({ value: model.id, label: model.label.replace("Claude ", "") }))}
+                  />
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="setting-row">
+                  <div className="label">
+                    <strong>Ollama</strong>
+                    <span>Runs a model on this PC. Install it from ollama.com and pull a model, such as llama3.2.</span>
+                  </div>
+                  <div className="control">
+                    <input
+                      className="input"
+                      aria-label="Ollama address"
+                      value={ollamaDraft}
+                      spellCheck={false}
+                      onChange={(event) => setOllamaDraft(event.target.value)}
+                      onBlur={() => {
+                        const url = ollamaDraft.trim().replace(/\/+$/, "");
+                        if (isHttpUrl(url)) onChange({ ollamaUrl: url });
+                      }}
+                    />
+                    <button type="button" className="btn" onClick={() => void checkOllama()} disabled={ollama.state === "checking"}>
+                      {ollama.state === "checking" ? "Checking…" : "Check"}
+                    </button>
+                  </div>
+                </div>
+                {ollama.state === "ok" || ollama.state === "error" ? (
+                  <div className="setting-note">
+                    <p className={ollama.state === "ok" ? "notice" : "notice warn"} data-testid="ollama-check">
+                      {ollama.state === "ok" ? <CheckIcon color="var(--live)" /> : <AlertIcon />}
+                      {ollama.text}
+                    </p>
+                  </div>
+                ) : null}
+                <div className="setting-row">
+                  <div className="label">
+                    <strong>Model</strong>
+                    <span>{settings.ollamaModel ? `Answers use ${settings.ollamaModel}.` : "Answers use the first installed model."}</span>
+                  </div>
+                  <div className="control">
+                    <select
+                      className="input"
+                      aria-label="Ollama model"
+                      value={settings.ollamaModel}
+                      onChange={(event) => onChange({ ollamaModel: event.target.value })}
+                    >
+                      <option value="">First installed model</option>
+                      {[...new Set([...ollama.models, settings.ollamaModel].filter(Boolean))].map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
+
           <section className="card" aria-label="Audio">
             <header className="card-head">
               <SpeakerIcon />
@@ -279,11 +394,11 @@ export function SettingsPage({
             </div>
             <div className="setting-row">
               <div className="label">
-                <strong>Audio</strong>
+                <strong>Audio and answers</strong>
                 <span>
                   {settings.mode === "cloud"
-                    ? "Streams to Deepgram for transcription while you listen. SwiftCue stores no recordings."
-                    : "Stays on this device. SwiftCue stores no recordings."}
+                    ? "Audio streams to Deepgram while you listen. Questions, your documents and stories go to Claude through your server to write answers. SwiftCue stores no recordings."
+                    : "Audio and answers stay on this device (Whisper and Ollama). SwiftCue stores no recordings."}
                 </span>
               </div>
             </div>

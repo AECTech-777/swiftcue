@@ -20,7 +20,7 @@ export interface Platform {
   systemAudio: "loopback" | "share";
 }
 
-export type StoreKey = "stories" | "routine" | "settings";
+export type StoreKey = "stories" | "routine" | "settings" | "documents";
 
 export interface KeyValueStore {
   /** Returns the saved value, or null when nothing is saved. Callers validate the shape. */

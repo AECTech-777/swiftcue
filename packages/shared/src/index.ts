@@ -7,6 +7,8 @@ export interface HealthResponse {
   version: string;
   /** True when the server can issue cloud speech-to-text tokens. */
   stt: boolean;
+  /** True when the server can generate cloud AI answers. */
+  ai: boolean;
 }
 
 /** POST /v1/stt/token */
@@ -23,3 +25,5 @@ export interface ApiError {
   error: string;
   code: "not_configured" | "unauthorized" | "rate_limited" | "upstream" | "bad_request";
 }
+
+export * from "./answer";

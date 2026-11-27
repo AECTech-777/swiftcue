@@ -35,6 +35,9 @@ export default defineConfig({
   plugins: [react(), contentSecurityPolicy()],
   server: { port: Number(process.env.SWIFTCUE_DEV_PORT) || 5184, strictPort: true },
   worker: { format: "es" },
+  // Loaded lazily (Whisper worker, document parsers). Declaring them stops the dev server
+  // from discovering them mid-session and reloading the page.
+  optimizeDeps: { include: ["@huggingface/transformers", "pdfjs-dist", "mammoth/mammoth.browser.js"] },
   build: {
     outDir: here("./out/renderer"),
     emptyOutDir: true,

@@ -8,7 +8,7 @@ export const IPC = {
   windowSetAlwaysOnTop: "window:set-always-on-top",
 } as const;
 
-export const STORE_KEYS = ["stories", "routine", "settings"] as const;
+export const STORE_KEYS = ["stories", "routine", "settings", "documents"] as const;
 export type DesktopStoreKey = (typeof STORE_KEYS)[number];
 
 export function isStoreKey(value: unknown): value is DesktopStoreKey {

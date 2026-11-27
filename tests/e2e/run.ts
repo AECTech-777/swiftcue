@@ -13,7 +13,10 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp, configFromEnv } from "../../apps/server/src/app.ts";
+import { startMockAnthropic } from "../../apps/server/tests/mockAnthropic.ts";
 import { startMockDeepgram } from "../../packages/app/tests/mockDeepgram.ts";
+import { startMockOllama } from "../../packages/app/tests/mockOllama.ts";
+import { ensureFixtures } from "./fixtures/make-fixtures.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const desktop = path.join(root, "apps/desktop");
@@ -83,6 +86,11 @@ class Page {
     }
     return false;
   }
+  async setFiles(selector: string, files: string[]) {
+    const { root } = await this.send<{ root: { nodeId: number } }>("DOM.getDocument", { depth: 0 });
+    const { nodeId } = await this.send<{ nodeId: number }>("DOM.querySelector", { nodeId: root.nodeId, selector });
+    await this.send("DOM.setFileInputFiles", { nodeId, files });
+  }
   click(text: string) {
     return this.eval(`(() => {
       const el = [...document.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith(${JSON.stringify(text)}) && !b.closest("[hidden]"));
@@ -105,6 +113,32 @@ class Page {
 
 interface Seed {
   settings: Record<string, unknown>;
+  documents?: unknown[];
+}
+
+const RESUME_DOC = {
+  id: "doc-resume",
+  title: "Resume",
+  kind: "resume",
+  text: "Jordan Lee. Senior Engineer at Acme Billing, 2021 to 2025. Cut failed payments from 2.0% to 1.3%.",
+  enabled: true,
+  source: "paste",
+  addedAt: 1,
+};
+
+/** Claude/Ollama stand-in answer: proves the profile and the question reached the model. */
+function systemText(body: Record<string, unknown>): string {
+  return (body.system as Array<{ text: string }>).map((block) => block.text).join("\n");
+}
+
+function groundedAnswer(system: string, question: string): string {
+  const fromResume = system.includes("Acme Billing") ? "At Acme Billing, " : "";
+  const fromStory = system.includes('<story title="Billing release">') ? "I held the release until we fixed the retry bug." : "I would need to check.";
+  return `${fromResume}${fromStory}\n- Asked: ${question.slice(0, 60)}\n- Showed the failure log\n- Shipped the fix behind a flag`;
+}
+
+function questionOf(text: string): string {
+  return /<question[^>]*>\n([\s\S]*?)\n<\/question>/.exec(text)?.[1] ?? "";
 }
 
 async function launch(seed: Seed, port: number): Promise<{ page: Page; proc: ChildProcess; logs: () => string }> {
@@ -113,6 +147,7 @@ async function launch(seed: Seed, port: number): Promise<{ page: Page; proc: Chi
   fs.mkdirSync(userData, { recursive: true });
   fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify(seed.settings));
   fs.writeFileSync(path.join(userData, "stories.json"), JSON.stringify([sampleStory()]));
+  if (seed.documents) fs.writeFileSync(path.join(userData, "documents.json"), JSON.stringify(seed.documents));
   fs.writeFileSync(
     path.join(userData, "routine.json"),
     JSON.stringify([{ id: "about", answer: "I build billing systems that fail safely.", storyId: null }]),
@@ -163,6 +198,8 @@ function sampleStory() {
 }
 
 const cueClaim = `document.querySelector('[data-testid=cue-claim]')?.textContent`;
+const answerText = `document.querySelector('[data-testid=answer-text]')?.innerText`;
+const answerDone = `document.querySelector('[data-testid=answer-card]')?.classList.contains('done')`;
 const transcriptText = `document.querySelector('[data-testid=transcript]')?.innerText`;
 
 // ---------- Scenarios ----------
@@ -174,15 +211,22 @@ async function cloudScenario() {
     afterMs: 1800,
     wordMs: 140,
   });
+  const anthropic = await startMockAnthropic({
+    firstTokenMs: 250,
+    wordMs: 30,
+    answer: (body) => groundedAnswer(systemText(body), questionOf((body.messages as Array<{ content: string }>)[0]!.content)),
+  });
   const config = {
     ...configFromEnv({}),
     deepgramApiKey: "e2e-key",
     deepgramApiUrl: deepgram.apiUrl,
     deepgramListenUrl: deepgram.listenUrl,
+    anthropicApiKey: anthropic.apiKey,
+    anthropicBaseUrl: anthropic.url,
   };
   const server = serve({ fetch: createApp(config).fetch, hostname: "127.0.0.1", port: 8791 });
   const { page, proc, logs } = await launch(
-    { settings: { mode: "cloud", serverUrl: "http://127.0.0.1:8791", interviewerSource: "microphone" } },
+    { settings: { mode: "cloud", serverUrl: "http://127.0.0.1:8791", interviewerSource: "microphone" }, documents: [RESUME_DOC] },
     9341,
   );
   try {
@@ -197,6 +241,19 @@ async function cloudScenario() {
     record("cloud: final cue is the confirmed story", cue, (await page.eval<string>(cueClaim)) ?? "no cue");
     const withheld = await page.eval<string>(`document.querySelector('[data-testid=withheld]')?.textContent ?? ''`);
     record("cloud: 'Do not claim' warning shown", withheld.includes("missed deadline"), withheld);
+    const answered = await page.waitFor(`${answerDone} && /I held the release/.test(${answerText} ?? '')`, 15_000);
+    record("cloud AI: answer streamed from Claude through the server", answered, ((await page.eval<string>(answerText)) ?? "no answer").split("\n")[0]!);
+    record("cloud AI: answer grounded in the uploaded resume and the confirmed story", /At Acme Billing, I held the release/.test((await page.eval<string>(answerText)) ?? ""));
+    const startedEarly = await page.eval<boolean>(`[...document.querySelectorAll('[data-testid=answer-card] .tag')].some((t) => t.textContent === 'Started early')`);
+    record("cloud AI: started from the partial question, at most one refresh", startedEarly && anthropic.requests.length <= 2, `${anthropic.requests.length} request(s), early=${startedEarly}`);
+    const ttft = await page.eval<string>(`document.querySelector('[data-testid=answer-ttft]')?.textContent ?? ''`);
+    record("cloud AI: time to first words is shown", /First words in \d+\.\d s/.test(ttft), ttft);
+    const sent = anthropic.requests.at(-1)?.body;
+    const system = JSON.stringify(sent?.system ?? "");
+    record(
+      "cloud AI: request carries rules, profile (cached), do-not-claim, and the question",
+      system.includes("never present it as the candidate") && system.includes("ephemeral") && system.includes("missed deadline") && /product manager/.test(JSON.stringify(sent?.messages)),
+    );
     await page.screenshot("3-session-cue-dark");
     await page.screenshot("3-session-cue-light", false);
     await page.click("Stop listening");
@@ -216,6 +273,7 @@ async function cloudScenario() {
     await quit(proc);
     server.close();
     await deepgram.close();
+    await anthropic.close();
   }
 }
 
@@ -234,7 +292,18 @@ async function cloudDownScenario() {
 }
 
 async function localScenario() {
-  const { page, proc, logs } = await launch({ settings: { mode: "local", localModel: "tiny.en", interviewerSource: "microphone" } }, 9343);
+  const ollama = await startMockOllama({
+    models: ["llama3.2:3b"],
+    wordMs: 20,
+    answer: (body) => {
+      const messages = body.messages as Array<{ content: string }>;
+      return groundedAnswer(messages[0]!.content, questionOf(messages[1]!.content));
+    },
+  });
+  const { page, proc, logs } = await launch(
+    { settings: { mode: "local", localModel: "tiny.en", interviewerSource: "microphone", ollamaUrl: ollama.url }, documents: [RESUME_DOC] },
+    9343,
+  );
   try {
     const started = Date.now();
     await page.click("Start listening");
@@ -248,10 +317,50 @@ async function localScenario() {
     record("local: Whisper transcribed the spoken question", heard, ((await page.eval<string>(transcriptText)) ?? "").replace(/\s+/g, " ").slice(0, 140));
     const cue = await page.waitFor(`${cueClaim} === ${JSON.stringify(QUESTION_CLAIM)}`, 20_000);
     record("local: cue built from the spoken question", cue, (await page.eval<string>(cueClaim)) ?? "no cue");
+    const answered = await page.waitFor(`${answerDone} && /I held the release/.test(${answerText} ?? '')`, 60_000);
+    record("local AI: Ollama answered the spoken question, grounded in the profile", answered, ((await page.eval<string>(answerText)) ?? "no answer").split("\n")[0]!);
+    const chat = ollama.chats.at(-1);
+    record("local AI: the transcribed question reached Ollama", /product manager/i.test(JSON.stringify(chat?.messages ?? "")), `${ollama.chats.length} chat request(s)`);
     await page.screenshot("6-local-cue");
     await page.click("Stop listening");
     const errors = logs().split(/\r?\n/).filter((l) => /Uncaught|Content Security Policy|Refused to/i.test(l));
     record("local: no renderer errors or CSP violations", errors.length === 0, errors.slice(0, 2).join(" | "));
+  } finally {
+    page.close();
+    await quit(proc);
+    await ollama.close();
+  }
+}
+
+/** Upload a PDF and a Word file through the real file input; text is extracted on the device. */
+async function documentsScenario() {
+  const { pdf, docx } = await ensureFixtures();
+  const { page, proc, logs } = await launch({ settings: { mode: "cloud" } }, 9347);
+  try {
+    await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "3", ctrlKey: true }))`);
+    await page.waitFor(`document.querySelector('[aria-label=Documents]:not([hidden])')`, 3000);
+    await page.screenshot("13-documents-empty");
+    await page.setFiles("[data-testid=document-file]", [pdf, docx]);
+    const both = await page.waitFor(`document.querySelectorAll('[data-testid=document]').length === 2`, 20_000);
+    const texts = await page.eval<string>(`[...document.querySelectorAll('[data-testid=document-text]')].map((n) => n.textContent).join(' | ')`);
+    const kinds = await page.eval<string>(`[...document.querySelectorAll('[data-testid=document] select')].map((s) => s.value).join(',')`);
+    record("documents: PDF text extracted on the device", both && /Acme Billing, Senior Engineer/.test(texts), texts.slice(0, 80));
+    record("documents: Word .docx text extracted on the device", /Globex/.test(texts) && /on-call leadership/.test(texts));
+    record("documents: kind guessed from the file name", kinds === "resume,job", kinds);
+    const error = await page.eval<string>(`document.querySelector('[data-testid=document-error]')?.textContent ?? ''`);
+    record("documents: no extraction errors", !error, error);
+    const summary = await page.eval<string>(`document.querySelector('[data-testid=profile-summary]').innerText`);
+    record("documents: profile summary counts them", /2 documents/.test(summary), summary);
+    await page.screenshot("14-documents-dark");
+    await page.screenshot("14-documents-light", false);
+    await page.send("Page.reload");
+    await sleep(500);
+    await page.waitFor(`document.querySelector(".shell")`, 10_000);
+    await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "3", ctrlKey: true }))`);
+    const kept = await page.waitFor(`document.querySelectorAll('[data-testid=document]').length === 2`, 5000);
+    record("documents: saved and restored after a reload", kept);
+    const errors = logs().split(/\r?\n/).filter((l) => /Uncaught|Content Security Policy|Refused to/i.test(l));
+    record("documents: no renderer errors or CSP violations", errors.length === 0, errors.slice(0, 2).join(" | "));
   } finally {
     page.close();
     await quit(proc);
@@ -290,12 +399,15 @@ async function uiScenario() {
     await page.eval(`[...document.querySelectorAll(".row")].find((r) => r.textContent.includes("Billing release")).click()`);
     await page.screenshot("8-stories-dark");
     await page.screenshot("8-stories-light", false);
-    await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "3", ctrlKey: true }))`);
-    await page.waitFor(`document.querySelector('[aria-label=Settings]:not([hidden])')`, 3000);
+    await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "4", ctrlKey: true }))`);
+    const settingsOpen = await page.waitFor(`document.querySelector('[aria-label=Settings]:not([hidden])')`, 3000);
+    record("ui: Ctrl+4 opens Settings", settingsOpen);
     await page.screenshot("9-settings-dark");
     await page.click("Local");
     const saved = await page.waitFor(`document.querySelector('[data-testid=download-model]')`, 3000);
     record("ui: switching to Local shows model download", saved);
+    const ollamaRow = await page.eval<boolean>(`Boolean(document.querySelector('input[aria-label="Ollama address"]'))`);
+    record("ui: Local mode shows the Ollama settings", ollamaRow);
     await page.screenshot("9-settings-local-light", false);
     await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", ctrlKey: true }))`);
     await page.eval(`(() => {
@@ -323,8 +435,18 @@ async function webScenario(variant: "preview-cloud" | "dev-local" = "preview-clo
     afterMs: 1800,
     wordMs: 100,
   });
+  const anthropic = await startMockAnthropic({
+    answer: (body) => groundedAnswer(systemText(body), questionOf((body.messages as Array<{ content: string }>)[0]!.content)),
+  });
   const server = serve({
-    fetch: createApp({ ...configFromEnv({}), deepgramApiKey: "e2e-key", deepgramApiUrl: deepgram.apiUrl, deepgramListenUrl: deepgram.listenUrl }).fetch,
+    fetch: createApp({
+      ...configFromEnv({}),
+      deepgramApiKey: "e2e-key",
+      deepgramApiUrl: deepgram.apiUrl,
+      deepgramListenUrl: deepgram.listenUrl,
+      anthropicApiKey: anthropic.apiKey,
+      anthropicBaseUrl: anthropic.url,
+    }).fetch,
     hostname: "127.0.0.1",
     port: 8792,
   });
@@ -370,7 +492,11 @@ async function webScenario(variant: "preview-cloud" | "dev-local" = "preview-clo
     await page.click("Start listening");
     const cue = await page.waitFor(`${cueClaim} === ${JSON.stringify(QUESTION_CLAIM)}`, dev ? 120_000 : 20_000);
     record(`${tag}: spoken question becomes the cue`, cue, (await page.eval<string>(cueClaim)) ?? "no cue");
-    if (!dev) record("web: mic audio reached the speech service via the server (CORS)", deepgram.stats.audioBytes > 32000 && deepgram.stats.peak > 3000, `${(deepgram.stats.audioBytes / 32000).toFixed(1)} s`);
+    if (!dev) {
+      record("web: mic audio reached the speech service via the server (CORS)", deepgram.stats.audioBytes > 32000 && deepgram.stats.peak > 3000, `${(deepgram.stats.audioBytes / 32000).toFixed(1)} s`);
+      const answered = await page.waitFor(`${answerDone} && /I held the release/.test(${answerText} ?? '')`, 15_000);
+      record("web: AI answer streamed in the browser (SSE through CORS)", answered);
+    }
     await page.screenshot(dev ? "12-web-dev-local" : "11-web-cue");
     page.close();
   } finally {
@@ -378,6 +504,7 @@ async function webScenario(variant: "preview-cloud" | "dev-local" = "preview-clo
     preview.kill();
     server.close();
     await deepgram.close();
+    await anthropic.close();
     await sleep(500);
   }
 }
@@ -391,6 +518,7 @@ const SCENARIOS: Record<string, () => Promise<void>> = {
     await cloudDownScenario();
   },
   local: localScenario,
+  documents: documentsScenario,
   loopback: loopbackScenario,
 };
 

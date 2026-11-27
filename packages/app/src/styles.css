@@ -359,6 +359,8 @@ kbd {
   min-height: 0;
 }
 .session-main, .session-side { display: flex; flex-direction: column; gap: 16px; min-height: 0; }
+.session-main { overflow-y: auto; padding-bottom: 2px; }
+.session-main > * { flex: none; }
 
 .card {
   background: var(--surface);
@@ -672,8 +674,70 @@ kbd {
 .progress { height: 6px; border-radius: 999px; background: var(--surface-3); overflow: hidden; width: 160px; }
 .progress i { display: block; height: 100%; background: var(--accent); transition: width 160ms; }
 
+/* ---------- AI answer ---------- */
+
+.answer .card-head .tag { margin-left: 2px; }
+.answer-meta { font-weight: 400; font-variant-numeric: tabular-nums; }
+.answer.waiting .card-head svg:first-child, .answer.streaming .card-head svg:first-child { color: var(--accent); animation: pulse 1s ease-in-out infinite; }
+.answer-body { display: flex; flex-direction: column; gap: 10px; }
+.answer-text { font-size: var(--fs-lg); line-height: 1.55; display: flex; flex-direction: column; gap: 8px; }
+.answer-text > p:first-child { font-family: var(--font-display); font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
+.answer-text ul, .answer-text ol { display: flex; flex-direction: column; gap: 4px; padding-left: 20px; }
+.answer-text ul { list-style: disc; }
+.answer-text ol { list-style: decimal; }
+.answer-text li::marker { color: var(--accent); }
+.answer-text code { font-family: var(--font-mono); font-size: 0.9em; padding: 1px 5px; border-radius: 4px; background: var(--surface-3); }
+.answer-text pre {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  white-space: pre-wrap;
+  overflow: auto;
+}
+.answer.streaming .answer-text > :last-child::after { content: "▍"; color: var(--accent); animation: pulse 1s infinite; margin-left: 2px; }
+.skeleton { display: flex; flex-direction: column; gap: 9px; padding: 4px 0; }
+.skeleton i { display: block; height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2)); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+.link { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+
+/* ---------- Documents ---------- */
+
+.documents { max-width: 900px; display: flex; flex-direction: column; gap: 14px; }
+.dropzone.active { outline: 2px dashed var(--accent); outline-offset: -12px; background: var(--accent-soft); }
+.empty-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 48px 24px;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--r-lg);
+  text-align: center;
+  color: var(--text-2);
+}
+.empty-drop svg { width: 26px; height: 26px; color: var(--text-3); margin-bottom: 6px; }
+.empty-drop strong { color: var(--text); font-size: var(--fs-lg); }
+.empty-drop span { max-width: 46ch; font-size: var(--fs-sm); }
+.doc.off { opacity: 0.6; }
+.doc-title { flex: 0 1 260px; min-width: 120px; border: 0; background: transparent; font-weight: 600; font-size: var(--fs-md); outline: none; padding: 2px 0; }
+.doc-title:focus { box-shadow: 0 1px 0 var(--accent); }
+.doc .doc-kind { width: auto; padding: 4px 8px; font-size: var(--fs-sm); }
+.doc-meta { font-weight: 400; font-size: var(--fs-xs); white-space: nowrap; }
+.switch-label { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-sm); font-weight: 500; color: var(--text-2); white-space: nowrap; }
+.doc-text { white-space: pre-wrap; color: var(--text-2); font-size: var(--fs-sm); max-height: 7.5em; overflow: hidden; }
+.doc-text.open { max-height: 420px; overflow: auto; }
+.row-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.row-actions .spacer { flex: 1; }
+.doc-editor { display: flex; flex-direction: column; gap: 12px; }
+
 @media (max-width: 1100px) {
-  .session-grid { grid-template-columns: minmax(0, 1fr); }
+  .session-grid { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .session-main { overflow: visible; }
+  .transcript { min-height: 280px; }
   .beats { grid-template-columns: minmax(0, 1fr); }
   .field-grid { grid-template-columns: minmax(0, 1fr); }
 }

@@ -1,6 +1,9 @@
 # SwiftCue
 
-SwiftCue is an interview copilot for Windows and the web. It hears the interviewer, detects the question, and shows a short card you can say out loud. The card is built only from stories and answers you have confirmed.
+SwiftCue is an interview copilot for Windows and the web. It hears the interviewer, detects the question, and shows two things at once:
+
+- **The cue card**, built instantly on the device from stories and answers you have confirmed.
+- **An AI answer**, streamed from Claude (cloud) or Ollama (local), grounded in your resume, the job description, your confirmed stories and written answers. It never invents experience, and it never claims anything on your "Do not claim" lists.
 
 Plans and architecture: [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -15,13 +18,24 @@ Routine questions, such as "Tell me about yourself", have their own answers. Eac
 
 The card can appear while the question is still being asked. Once the question ends, the card locks.
 
-## Listening
+## Modes
 
 | | Cloud mode | Local mode |
 | --- | --- | --- |
 | Speech-to-text | Deepgram Nova-3, streaming | Whisper (tiny.en or base.en) on this device |
-| Needs | The SwiftCue server with a Deepgram key | A one-time model download (about 41 or 77 MB) |
-| Audio leaves the device | Yes, to Deepgram while listening | No |
+| AI answers | Claude (Opus 5.5 by default; Sonnet 5.5 or Haiku 5.5 in Settings) | Ollama, with any model you have pulled |
+| Needs | The SwiftCue server with Deepgram and Anthropic keys | A one-time Whisper download, and Ollama |
+| Data leaves the device | Audio to Deepgram; questions, documents and stories to Claude, through your server | Nothing |
+
+### AI answers
+
+- **Grounding.** Answers use only your enabled documents, confirmed stories and written answers. Drafts are never used, and every "Do not claim" phrase is passed on as a hard limit.
+- **Starting early.** An answer starts while the question is still being asked, once it has enough meaningful words. If later words change the question, it restarts, at most twice. If the finished question matches, the early answer is kept.
+- **Claude settings.**
+  - `effort: low`, for the fastest first words.
+  - The rules and your profile are a cached system prompt, so only the question is new on each request.
+  - Refusals fall back server-side to Anthropic's recommended model (`fallbacks: "default"`; not available on Haiku).
+- **Documents.** Add PDF, Word (.docx) or text files on the **Documents** page, or paste text. Files are read on the device. Switch each one on or off for answers.
 
 Where the interviewer is heard from:
 
@@ -37,7 +51,7 @@ Where the interviewer is heard from:
 | `packages/shared` | API types shared by the server and clients |
 | `apps/desktop` | The Electron app for Windows |
 | `apps/web` | The browser app (Chromium browsers) |
-| `apps/server` | Issues short-lived Deepgram tokens. Later it will also proxy the AI. |
+| `apps/server` | Issues short-lived Deepgram tokens and streams Claude answers. API keys stay here. |
 
 ## Run
 
@@ -52,7 +66,9 @@ The server reads these settings:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DEEPGRAM_API_KEY` | none | Turns on cloud mode. The key never leaves the server. |
+| `DEEPGRAM_API_KEY` | none | Turns on cloud transcription. The key never leaves the server. |
+| `ANTHROPIC_API_KEY` | none | Turns on cloud AI answers. The key never leaves the server. |
+| `ANSWER_RATE_LIMIT_PER_MINUTE` | `60` | AI answers per client per minute |
 | `HOST` / `PORT` | `127.0.0.1` / `8787` | It refuses to listen beyond localhost without `SWIFTCUE_CLIENT_KEY`. |
 | `SWIFTCUE_CLIENT_KEY` | none | Makes clients send `Authorization: Bearer <key>`. |
 | `ALLOWED_ORIGINS` | `app://swiftcue,http://localhost:5184,http://localhost:5185` | CORS |
@@ -78,8 +94,9 @@ npm run e2e        # builds, then drives the real app with spoken audio
 
 `npm run e2e` plays [tests/e2e/fixtures/question.wav](tests/e2e/fixtures/question.wav) through Chromium's fake microphone. It covers:
 
-- cloud mode, through the real server and a mock of Deepgram
-- local mode, with real Whisper (downloads tiny.en on first run)
+- cloud mode, through the real server, with mocks of Deepgram and Anthropic's Messages API driven by the official SDK
+- local mode, with real Whisper (downloads tiny.en on first run) and a mock of Ollama
+- uploading a real PDF and Word file
 - system-audio loopback
 - the web app, built and on the dev server
 

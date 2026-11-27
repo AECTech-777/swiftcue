@@ -10,7 +10,10 @@ import {
   type Story,
 } from "@swiftcue/engine";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { AnswerCard } from "../answer/AnswerCard";
+import { useAnswers } from "../answer/useAnswers";
 import type { Channel } from "../audio/channel";
+import type { ContextDocument } from "../documents/model";
 import { usePlatform } from "../platform";
 import type { AppSettings } from "../settings/model";
 import type { TranscriptEvent } from "../transcribe/types";
@@ -31,6 +34,7 @@ export function LiveSession({
   hidden,
   stories,
   routine,
+  documents,
   settings,
   onListening,
   onOpenSettings,
@@ -38,6 +42,7 @@ export function LiveSession({
   hidden: boolean;
   stories: Story[];
   routine: RoutineAnswer[];
+  documents: ContextDocument[];
   settings: AppSettings;
   onListening: (on: boolean) => void;
   onOpenSettings: () => void;
@@ -50,6 +55,22 @@ export function LiveSession({
   const [draft, setDraft] = useState("");
   const askRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLOListElement>(null);
+  const linesRef = useRef<Line[]>([]);
+  linesRef.current = lines;
+
+  const answers = useAnswers({
+    settings,
+    stories,
+    routine,
+    documents,
+    // Context for follow-ups: what was said before this question. The question itself is
+    // added to the transcript in the same event, so it is not in this render's lines yet.
+    recent: () => linesRef.current.slice(-11).map((line) => ({ speaker: line.speaker, text: line.text })),
+    matchedStory: () => {
+      const cue = pipeline.current.snapshot().cue;
+      return cue?.status === "ready" ? (cue.sources[0]?.title ?? null) : null;
+    },
+  });
 
   useEffect(() => setSnap(pipeline.current.setStories(stories)), [stories]);
   useEffect(() => setSnap(pipeline.current.setRoutine(routine)), [routine]);
@@ -65,6 +86,7 @@ export function LiveSession({
       setSnap(pipeline.current.pushPartial(speaker, event.text, now));
       setPartials((current) => ({ ...current, [speaker]: event.text }));
     }
+    if (speaker === "interviewer") answers.controller.heard(event.text, event.final);
   }
 
   const { state, start, stop } = useAudioSession(settings, onTranscript);
@@ -115,6 +137,7 @@ export function LiveSession({
     if (!question) return;
     setSnap(pipeline.current.pushFinal("interviewer", question));
     addLine("interviewer", question);
+    answers.controller.ask(question);
     setDraft("");
   }
 
@@ -122,6 +145,7 @@ export function LiveSession({
     setSnap(pipeline.current.reset());
     setLines([]);
     setPartials({});
+    answers.controller.reset();
     if (active) setSnap(pipeline.current.markListening());
   }
 
@@ -192,6 +216,13 @@ export function LiveSession({
         <div className="session-grid">
           <div className="session-main">
             <CueCard cue={snap.cue} early={snap.early} readiness={readiness} />
+            <AnswerCard
+              state={answers.state}
+              settings={settings}
+              onStop={() => answers.controller.stop()}
+              onRegenerate={() => answers.controller.regenerate()}
+              onOpenSettings={onOpenSettings}
+            />
             <CodePane cue={snap.cue} />
           </div>
           <div className="session-side">

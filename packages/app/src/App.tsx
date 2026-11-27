@@ -1,20 +1,24 @@
 import { missingRoutine, type RoutineAnswer, type Story } from "@swiftcue/engine";
+import { CLOUD_MODELS } from "@swiftcue/shared";
 import { useCallback, useEffect, useState } from "react";
+import { DocumentsPage } from "./documents/DocumentsPage";
+import { readDocuments, type ContextDocument } from "./documents/model";
 import { usePlatform } from "./platform";
 import { LiveSession } from "./session/LiveSession";
 import { SettingsPage } from "./settings/SettingsPage";
 import { readSettings, type AppSettings } from "./settings/model";
 import { loadRoutine, loadStories, saveRoutine, saveStories } from "./storage";
 import { StoryBank } from "./stories/StoryBank";
-import { BookIcon, ChipIcon, CloudIcon, GearIcon, LiveIcon, LogoMark, PinIcon } from "./ui/icons";
+import { BookIcon, ChipIcon, CloudIcon, DocIcon, GearIcon, LiveIcon, LogoMark, PinIcon } from "./ui/icons";
 import { Switch } from "./ui/Switch";
 
-export type PageId = "session" | "stories" | "settings";
+export type PageId = "session" | "stories" | "documents" | "settings";
 
 const PAGES: Array<{ id: PageId; label: string; icon: typeof LiveIcon; key: string }> = [
   { id: "session", label: "Live session", icon: LiveIcon, key: "1" },
   { id: "stories", label: "Stories", icon: BookIcon, key: "2" },
-  { id: "settings", label: "Settings", icon: GearIcon, key: "3" },
+  { id: "documents", label: "Documents", icon: DocIcon, key: "3" },
+  { id: "settings", label: "Settings", icon: GearIcon, key: "4" },
 ];
 
 export function App() {
@@ -23,17 +27,19 @@ export function App() {
   const [page, setPage] = useState<PageId>("session");
   const [stories, setStories] = useState<Story[]>([]);
   const [routine, setRoutine] = useState<RoutineAnswer[]>([]);
+  const [documents, setDocuments] = useState<ContextDocument[]>([]);
   const [settings, setSettings] = useState<AppSettings>(readSettings(null));
   const [loaded, setLoaded] = useState(false);
   const [listening, setListening] = useState(false);
 
   useEffect(() => {
     let cancel = false;
-    void Promise.all([loadStories(store), loadRoutine(store), store.load("settings")]).then(
-      ([items, answers, rawSettings]) => {
+    void Promise.all([loadStories(store), loadRoutine(store), store.load("settings"), store.load("documents")]).then(
+      ([items, answers, rawSettings, rawDocuments]) => {
         if (cancel) return;
         setStories(items);
         setRoutine(answers);
+        setDocuments(readDocuments(rawDocuments));
         setSettings(readSettings(rawSettings));
         setLoaded(true);
       },
@@ -50,6 +56,10 @@ export function App() {
   useEffect(() => {
     if (loaded) void saveRoutine(store, routine);
   }, [store, routine, loaded]);
+
+  useEffect(() => {
+    if (loaded) void store.save("documents", documents);
+  }, [store, documents, loaded]);
 
   const updateSettings = useCallback(
     (partial: Partial<AppSettings>) => {
@@ -105,6 +115,9 @@ export function App() {
               <Icon />
               <span className="grow">{label}</span>
               {id === "session" && listening ? <span className="nav-dot" title="Listening" /> : null}
+              {id === "documents" && documents.length > 0 ? (
+                <span className="nav-count">{documents.filter((doc) => doc.enabled).length}</span>
+              ) : null}
               {id === "stories" ? (
                 <span className={blank > 0 ? "nav-count warn" : "nav-count"} title={blank > 0 ? `${blank} required answers blank` : undefined}>
                   {blank > 0 ? `${blank} blank` : confirmed}
@@ -127,7 +140,11 @@ export function App() {
             {settings.mode === "cloud" ? <CloudIcon /> : <ChipIcon />}
             <span>
               <strong>{settings.mode === "cloud" ? "Cloud mode" : "Local mode"}</strong>
-              <span>{settings.mode === "cloud" ? "Deepgram Nova-3" : `Whisper ${settings.localModel}, on this device`}</span>
+              <span>
+                {settings.mode === "cloud"
+                  ? `Deepgram · ${settings.aiEnabled ? (CLOUD_MODELS.find((m) => m.id === settings.cloudModel)?.label ?? "Claude") : "AI off"}`
+                  : `Whisper · ${settings.aiEnabled ? `Ollama ${settings.ollamaModel}`.trim() : "AI off"}`}
+              </span>
             </span>
           </button>
         </div>
@@ -137,12 +154,16 @@ export function App() {
         hidden={page !== "session"}
         stories={stories}
         routine={routine}
+        documents={documents}
         settings={settings}
         onListening={setListening}
         onOpenSettings={() => setPage("settings")}
       />
       <section className="page" hidden={page !== "stories"} aria-label="Stories">
         <StoryBank stories={stories} routine={routine} onChange={setStories} onRoutine={setRoutine} />
+      </section>
+      <section className="page" hidden={page !== "documents"} aria-label="Documents">
+        <DocumentsPage documents={documents} stories={stories} routine={routine} onChange={setDocuments} />
       </section>
       <section className="page" hidden={page !== "settings"} aria-label="Settings">
         <SettingsPage settings={settings} onChange={updateSettings} listening={listening} />

@@ -11,6 +11,7 @@ const FILES: Record<DesktopStoreKey, string> = {
   stories: "stories.json",
   routine: "routine.json",
   settings: "settings.json",
+  documents: "documents.json",
 };
 
 function fileFor(key: DesktopStoreKey): string {
