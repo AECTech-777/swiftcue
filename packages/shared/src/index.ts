@@ -27,3 +27,5 @@ export interface ApiError {
 }
 
 export * from "./answer";
+export * from "./solve";
+export * from "./overlay";

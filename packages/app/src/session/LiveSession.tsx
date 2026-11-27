@@ -9,15 +9,20 @@ import {
   type Speaker,
   type Story,
 } from "@swiftcue/engine";
+import type { AppCommand, OverlayState, OverlayStatus } from "@swiftcue/shared";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AnswerCard } from "../answer/AnswerCard";
+import type { AnswerState } from "../answer/controller";
 import { useAnswers } from "../answer/useAnswers";
 import type { Channel } from "../audio/channel";
 import type { ContextDocument } from "../documents/model";
 import { usePlatform } from "../platform";
 import type { AppSettings } from "../settings/model";
+import type { SolveState } from "../solve/controller";
+import { ScreenCard } from "../solve/ScreenCard";
+import { useSolver } from "../solve/useSolver";
 import type { TranscriptEvent } from "../transcribe/types";
-import { AlertIcon, ChipIcon, LiveIcon, MicIcon, ResetIcon, ReturnIcon, SpeakerIcon, StopIcon } from "../ui/icons";
+import { AlertIcon, ChipIcon, LayersIcon, LiveIcon, MicIcon, ResetIcon, ReturnIcon, SpeakerIcon, StopIcon } from "../ui/icons";
 import { CodePane, CueCard } from "./CueCard";
 import { useAudioSession, type AudioSessionState } from "./useAudioSession";
 
@@ -38,6 +43,7 @@ export function LiveSession({
   settings,
   onListening,
   onOpenSettings,
+  onSettings,
 }: {
   hidden: boolean;
   stories: Story[];
@@ -46,6 +52,7 @@ export function LiveSession({
   settings: AppSettings;
   onListening: (on: boolean) => void;
   onOpenSettings: () => void;
+  onSettings: (partial: Partial<AppSettings>) => void;
 }) {
   const platform = usePlatform();
   const pipeline = useRef(new LocalPipeline());
@@ -91,6 +98,53 @@ export function LiveSession({
 
   const { state, start, stop } = useAudioSession(settings, onTranscript);
   const active = state.phase !== "idle" && state.phase !== "error";
+  const solver = useSolver(settings);
+  const [overlayStatus, setOverlayStatus] = useState<OverlayStatus | null>(null);
+
+  // Which result is newest: a new question focuses the answer, a new capture the solution.
+  const focus = useRef<{ value: "answer" | "solve"; question: string; run: number }>({ value: "answer", question: "", run: 0 });
+  if (answers.state.question !== focus.current.question) {
+    focus.current.question = answers.state.question;
+    if (answers.state.question) focus.current.value = "answer";
+  }
+  if (solver.state.run !== focus.current.run) {
+    focus.current.run = solver.state.run;
+    focus.current.value = "solve";
+  }
+
+  // Global shortcuts and overlay buttons arrive here as commands.
+  const onCommand = useRef<(command: AppCommand) => void>(() => undefined);
+  onCommand.current = (command) => {
+    if (command === "listen") void toggle();
+    else if (command === "capture") void solver.captureAndSolve();
+    else if (command === "clear") clear();
+    else if (command === "stop") {
+      answers.controller.stop();
+      solver.controller.stop();
+    } else if (command === "regenerate") answers.controller.regenerate();
+  };
+  useEffect(() => platform.overlay?.onCommand((command) => onCommand.current(command)), [platform.overlay]);
+  useEffect(() => platform.overlay?.onStatus(setOverlayStatus), [platform.overlay]);
+
+  // Publish what the overlay shows, at most every 40 ms while text streams.
+  const publishTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const nextOverlay = useRef<OverlayState | null>(null);
+  useEffect(() => {
+    const host = platform.overlay;
+    if (!host) return;
+    nextOverlay.current = overlayStateOf(state, snap, answers.state, solver.state, settings, focus.current.value);
+    if (publishTimer.current) return;
+    publishTimer.current = setTimeout(() => {
+      publishTimer.current = null;
+      if (nextOverlay.current) host.publish(nextOverlay.current);
+    }, 40);
+  });
+  useEffect(
+    () => () => {
+      if (publishTimer.current) clearTimeout(publishTimer.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     onListening(active);
@@ -146,6 +200,7 @@ export function LiveSession({
     setLines([]);
     setPartials({});
     answers.controller.reset();
+    solver.clear();
     if (active) setSnap(pipeline.current.markListening());
   }
 
@@ -171,10 +226,23 @@ export function LiveSession({
         <div className="page-actions">
           <StatusPill state={state} snap={snap} />
           {active ? <AudioChips state={state} /> : null}
-          <button type="button" className="btn ghost" onClick={clear} title="Clear the card and transcript">
+          <button type="button" className="btn ghost" onClick={clear} title="Clear the card, answer, solution and transcript">
             <ResetIcon />
             Clear
           </button>
+          {platform.overlay ? (
+            <button
+              type="button"
+              className={overlayStatus?.visible ? "btn on" : "btn"}
+              aria-pressed={overlayStatus?.visible ?? false}
+              onClick={() => void platform.overlay?.toggle()}
+              title={`Show or hide the overlay${settings.shortcuts.toggleOverlay ? ` (${settings.shortcuts.toggleOverlay})` : ""}`}
+              data-testid="overlay-toggle"
+            >
+              <LayersIcon />
+              Overlay
+            </button>
+          ) : null}
           <button
             type="button"
             className={active ? "btn live lg" : "btn primary lg"}
@@ -223,6 +291,7 @@ export function LiveSession({
               onRegenerate={() => answers.controller.regenerate()}
               onOpenSettings={onOpenSettings}
             />
+            <ScreenCard solver={solver} settings={settings} onSettings={onSettings} onOpenSettings={onOpenSettings} />
             <CodePane cue={snap.cue} />
           </div>
           <div className="session-side">
@@ -309,20 +378,60 @@ function speakerFor(channel: Channel, snap: Snapshot, text: string): Speaker {
   return "candidate";
 }
 
+/** The session's one-line status, for the pill here and in the overlay. */
+function statusOf(state: AudioSessionState, snap: Snapshot): OverlayState["status"] {
+  if (state.phase === "starting") return { tone: "accent", text: state.detail || "Starting" };
+  if (state.phase === "loading") return { tone: "accent", text: "Loading model" };
+  if (state.phase === "reconnecting") return { tone: "warn", text: "Reconnecting" };
+  if (state.phase === "error") return { tone: "danger", text: "Not listening" };
+  if (state.phase === "live") {
+    return snap.early
+      ? { tone: "accent", text: "Early cue" }
+      : { tone: "live", text: snap.state === "hearing" ? "Hearing a question" : "Listening" };
+  }
+  if (snap.cue?.status === "ready") return { tone: "live", text: "Cue ready" };
+  if (snap.cue?.status === "missing") return { tone: "warn", text: "Answer missing" };
+  if (snap.cue?.status === "no_story") return { tone: "warn", text: "No story on file" };
+  return { tone: "", text: "Ready" };
+}
+
+function overlayStateOf(
+  audio: AudioSessionState,
+  snap: Snapshot,
+  answer: AnswerState,
+  solve: SolveState,
+  settings: AppSettings,
+  focus: "answer" | "solve",
+): OverlayState {
+  const cue = snap.cue;
+  let cueView: OverlayState["cue"] = null;
+  if (cue?.status === "ready") {
+    cueView = {
+      label: snap.early ? "Still being asked" : "Say this",
+      claim: cue.claim,
+      number: cue.number,
+      warning: cue.withheld.length ? `Do not claim: ${cue.withheld.join(", ")}` : null,
+    };
+  } else if (cue) {
+    cueView = { label: cue.status === "missing" ? "Answer missing" : "No story on file", claim: cue.notice, number: null, warning: null };
+  }
+  return {
+    listening: audio.phase !== "idle" && audio.phase !== "error",
+    status: statusOf(audio, snap),
+    question: answer.question || cue?.question || "",
+    cue: cueView,
+    answer: { status: answer.status, text: answer.text, early: answer.early, error: answer.error, model: answer.model },
+    solve: { status: solve.status, text: solve.text, error: solve.error, run: solve.run },
+    focus,
+    aiEnabled: settings.aiEnabled,
+    shortcuts: settings.shortcuts,
+  };
+}
+
 function StatusPill({ state, snap }: { state: AudioSessionState; snap: Snapshot }) {
   const timer = useTimer(state.startedAt);
-  if (state.phase === "starting") return <Pill tone="accent" text={state.detail || "Starting"} />;
-  if (state.phase === "loading") return <Pill tone="accent" text="Loading model" />;
-  if (state.phase === "reconnecting") return <Pill tone="warn" text="Reconnecting" />;
-  if (state.phase === "error") return <Pill tone="danger" text="Not listening" />;
-  if (state.phase === "live") {
-    const text = snap.early ? "Early cue" : snap.state === "hearing" ? "Hearing a question" : "Listening";
-    return <Pill tone={snap.early ? "accent" : "live"} text={text} timer={timer} />;
-  }
-  if (snap.cue?.status === "ready") return <Pill tone="live" text="Cue ready" />;
-  if (snap.cue?.status === "missing") return <Pill tone="warn" text="Answer missing" />;
-  if (snap.cue?.status === "no_story") return <Pill tone="warn" text="No story on file" />;
-  return <Pill tone="" text="Ready" />;
+  const status = statusOf(state, snap);
+  return <Pill tone={status.tone} text={status.text} timer={state.phase === "live" ? timer : undefined} />;
 }
 
 function Pill({ tone, text, timer }: { tone: string; text: string; timer?: string }) {

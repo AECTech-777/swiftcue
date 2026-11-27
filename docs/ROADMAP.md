@@ -112,19 +112,30 @@ Rules:
 - **Context documents:** upload, extract text from PDF and DOCX, choose which documents a session uses.
 - Latency target: first token within 1 s of the question ending.
 
-### Phase 4: Overlay and coding copilot
+### Phase 4: Overlay and coding copilot (done)
 
-- **Overlay window:**
-  - Frameless and transparent, always on top.
-  - Click-through toggle and opacity slider.
-  - `setContentProtection(true)`.
-  - Remappable global shortcuts: show or hide, capture, pause, clear.
-- The dashboard window stays for setup, stories and history.
-- **Screen capture:**
-  - Desktop: region or window capture through `desktopCapturer`.
-  - Web: a frame from `getDisplayMedia`.
-  - Either way, the capture goes to a vision-capable model, which returns a solution, an explanation, complexity and edge cases.
-- **Web:** an in-page panel. A browser cannot hide from capture, so the UI says so.
+- **Overlay window** (`apps/desktop/src/main/overlay.ts`, `packages/app/src/overlay`):
+  - A second, frameless window, always on top of full-screen apps. It is shown without taking focus, and its size and position are remembered.
+  - A thin view: the dashboard runs the session and publishes its state, and the overlay's buttons send commands back over typed IPC.
+  - It shows the status, the question, the cue, the AI answer and the screen solver.
+  - Click-through, and an opacity slider kept in step with Settings.
+- **Capture protection:** "Hide SwiftCue from screen sharing" (on by default) calls `setContentProtection` on both windows. The overlay footer shows whether it is on.
+- **Global shortcuts:**
+  - Five, all remappable in Settings with a key recorder: show or hide the overlay, capture and solve, start or stop listening, clear, and click-through.
+  - Each shows its status: active, off, invalid, used twice, or used by another app.
+- **Screen solver:**
+  - Desktop: the screen under the mouse, any screen, or a chosen window, through `desktopCapturer`. SwiftCue's own windows are always left out. Where thumbnails come back empty (remote desktop, virtual displays), it takes one frame from a video stream instead.
+  - Web: frames from one `getDisplayMedia` share.
+  - Captures are scaled to at most 1920 px. "Solve a region" crops the last capture.
+  - Cloud: `POST /v1/solve`, Claude with adaptive thinking and `effort: medium`, streamed as server-sent events with a "thinking" event.
+  - Local: an Ollama vision model; text-only models are refused with a clear message.
+  - The output has fixed sections: problem, approach, code (with a Copy button), complexity, edge cases, and what to say.
+- **Web:** the solver is an in-page card. Settings explains that a browser can't stay on top or hide from screen sharing.
+- **Tests:**
+  - 62 unit tests.
+  - 61 e2e checks, including a real screen capture, a dragged region, and the global shortcut pressed through Windows.
+  - Protection checked from outside: another app capturing the screen saw 0% of the overlay while protected, and 55% once protection was off.
+  - One real Claude solve of a C++ screenshot: first words in 1.8 s, the full solution in 8.9 s.
 
 ### Phase 5: Sessions, coaching, release
 

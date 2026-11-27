@@ -23,6 +23,9 @@ class FakeProvider implements AnswerProvider {
       this.calls.push({ question: request.question, signal, handlers, finish: resolve });
     });
   }
+  solve(): Promise<void> {
+    return Promise.reject(new Error("not used"));
+  }
 }
 
 function controller(provider: AnswerProvider | null = new FakeProvider()) {
@@ -34,7 +37,7 @@ function controller(provider: AnswerProvider | null = new FakeProvider()) {
     (state) => states.push(state),
     () => clock,
   );
-  return { c, states, provider: provider as FakeProvider, tick: (ms: number) => (clock += ms) };
+  return { c, states, provider: provider as unknown as FakeProvider, tick: (ms: number) => (clock += ms) };
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -131,7 +134,7 @@ test("errors, stop, reset, and AI turned off", async () => {
   c.reset();
   assert.equal(c.snapshot().status, "idle");
 
-  const failing: AnswerProvider = { kind: "cloud", stream: async () => Promise.reject(new Error("Server down")) };
+  const failing: AnswerProvider = { kind: "cloud", stream: async () => Promise.reject(new Error("Server down")), solve: async () => undefined };
   const f = controller(failing);
   f.c.ask("Why this role?");
   await flush();

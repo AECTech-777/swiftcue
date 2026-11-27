@@ -4,6 +4,7 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { parseAnswerRequest, streamAnswer } from "./answer";
+import { parseSolveRequest, streamSolve } from "./solve";
 
 export interface ServerConfig {
   deepgramApiKey: string | null;
@@ -19,7 +20,7 @@ export interface ServerConfig {
   allowedOrigins: string[];
   /** Speech token requests allowed per client IP per minute. */
   rateLimitPerMinute: number;
-  /** AI answers allowed per client IP per minute. */
+  /** AI answers and screen solves allowed per client IP per minute. */
   answerRateLimitPerMinute: number;
   tokenTtlSeconds: number;
   fetch: typeof fetch;
@@ -47,7 +48,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
   };
 }
 
-export function createApp(config: ServerConfig, version = "0.3.0") {
+export function createApp(config: ServerConfig, version = "0.4.0") {
   const app = new Hono();
   const tokenLimiter = limiter(config.rateLimitPerMinute);
   const answerLimiter = limiter(config.answerRateLimitPerMinute);
@@ -123,6 +124,19 @@ export function createApp(config: ServerConfig, version = "0.3.0") {
       const request = parseAnswerRequest(await c.req.json().catch(() => null));
       if (typeof request === "string") return fail(c, 400, "bad_request", request);
       return streamAnswer(c, anthropic, request, config.log ?? null);
+    },
+  );
+
+  app.post(
+    "/v1/solve",
+    bodyLimit({ maxSize: 8 * 1024 * 1024, onError: (c) => fail(c, 400, "bad_request", "The screenshot is too large.") }),
+    async (c) => {
+      if (!authorized(c)) return fail(c, 401, "unauthorized", "This server needs a client key.");
+      if (!answerLimiter(clientIp(c))) return fail(c, 429, "rate_limited", "Too many requests. Wait a minute and try again.");
+      if (!anthropic) return fail(c, 503, "not_configured", "Cloud AI is not configured on this server.");
+      const request = parseSolveRequest(await c.req.json().catch(() => null));
+      if (typeof request === "string") return fail(c, 400, "bad_request", request);
+      return streamSolve(c, anthropic, request, config.log ?? null);
     },
   );
 

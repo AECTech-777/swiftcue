@@ -1,15 +1,16 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { CheckIcon, CopyIcon } from "../ui/icons";
 
 /**
- * The small Markdown subset answers use: paragraphs, bullet and numbered lists,
- * fenced code, inline code and bold. Built as React elements, never as HTML,
- * so model output can't inject markup.
+ * The small Markdown subset answers and solutions use: headings, paragraphs, bullet and
+ * numbered lists, fenced code (with a copy button), inline code and bold. Built as React
+ * elements, never as HTML, so model output can't inject markup.
  */
 export function Markdown({ text }: { text: string }) {
   const blocks: ReactNode[] = [];
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   let list: { ordered: boolean; items: string[] } | null = null;
-  let code: string[] | null = null;
+  let code: { lang: string; lines: string[] } | null = null;
   let paragraph: string[] = [];
 
   const flushParagraph = () => {
@@ -26,17 +27,25 @@ export function Markdown({ text }: { text: string }) {
   for (const line of lines) {
     if (code) {
       if (/^\s*```/.test(line)) {
-        blocks.push(<pre key={blocks.length}>{code.join("\n")}</pre>);
+        blocks.push(<CodeBlock key={blocks.length} lang={code.lang} code={code.lines.join("\n")} />);
         code = null;
       } else {
-        code.push(line);
+        code.lines.push(line);
       }
       continue;
     }
-    if (/^\s*```/.test(line)) {
+    const fence = /^\s*```\s*([\w#+.-]*)/.exec(line);
+    if (fence) {
       flushParagraph();
       flushList();
-      code = [];
+      code = { lang: fence[1] ?? "", lines: [] };
+      continue;
+    }
+    const heading = /^\s*#{1,6}\s+(.*)$/.exec(line);
+    if (heading) {
+      flushParagraph();
+      flushList();
+      blocks.push(<h4 key={blocks.length}>{inline(heading[1]!.trim())}</h4>);
       continue;
     }
     const bullet = /^\s*[-*•]\s+(.*)$/.exec(line);
@@ -55,13 +64,43 @@ export function Markdown({ text }: { text: string }) {
       continue;
     }
     flushList();
-    paragraph.push(line.replace(/^#+\s*/, "").trim());
+    paragraph.push(line.trim());
   }
   flushParagraph();
   flushList();
   // A code fence still open while streaming: show what has arrived.
-  if (code) blocks.push(<pre key={blocks.length}>{(code as string[]).join("\n")}</pre>);
+  if (code) {
+    const open = code as { lang: string; lines: string[] };
+    blocks.push(<CodeBlock key={blocks.length} lang={open.lang} code={open.lines.join("\n")} streaming />);
+  }
   return <>{blocks}</>;
+}
+
+function CodeBlock({ lang, code, streaming = false }: { lang: string; code: string; streaming?: boolean }) {
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard blocked: the user can still select the text.
+    }
+  }
+  return (
+    <div className="code-block">
+      <div className="code-bar">
+        <span>{lang || "code"}</span>
+        {!streaming ? (
+          <button type="button" className="btn sm ghost" onClick={() => void copy()} title="Copy the code">
+            {copied ? <CheckIcon /> : <CopyIcon />}
+            {copied ? "Copied" : "Copy"}
+          </button>
+        ) : null}
+      </div>
+      <pre>{code}</pre>
+    </div>
+  );
 }
 
 function inline(text: string): ReactNode[] {

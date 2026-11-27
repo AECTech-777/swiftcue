@@ -141,7 +141,7 @@ function questionOf(text: string): string {
   return /<question[^>]*>\n([\s\S]*?)\n<\/question>/.exec(text)?.[1] ?? "";
 }
 
-async function launch(seed: Seed, port: number): Promise<{ page: Page; proc: ChildProcess; logs: () => string }> {
+async function launch(seed: Seed, port: number, options: { fakeMic?: boolean } = {}): Promise<{ page: Page; proc: ChildProcess; logs: () => string }> {
   const userData = path.join(outDir, `userdata-${port}`);
   fs.rmSync(userData, { recursive: true, force: true });
   fs.mkdirSync(userData, { recursive: true });
@@ -160,7 +160,8 @@ async function launch(seed: Seed, port: number): Promise<{ page: Page; proc: Chi
     env: {
       ...process.env,
       SWIFTCUE_USER_DATA: userData,
-      SWIFTCUE_FAKE_MIC: `${wav}%noloop`,
+      // The fake device also fakes video capture, so screen-capture runs go without it.
+      SWIFTCUE_FAKE_MIC: options.fakeMic === false ? "" : `${wav}%noloop`,
       ELECTRON_ENABLE_LOGGING: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -436,7 +437,10 @@ async function webScenario(variant: "preview-cloud" | "dev-local" = "preview-clo
     wordMs: 100,
   });
   const anthropic = await startMockAnthropic({
-    answer: (body) => groundedAnswer(systemText(body), questionOf((body.messages as Array<{ content: string }>)[0]!.content)),
+    answer: (body) => {
+      const content = (body.messages as Array<{ content: unknown }>)[0]!.content;
+      return typeof content === "string" ? groundedAnswer(systemText(body), questionOf(content)) : SOLUTION;
+    },
   });
   const server = serve({
     fetch: createApp({
@@ -498,6 +502,22 @@ async function webScenario(variant: "preview-cloud" | "dev-local" = "preview-clo
       record("web: AI answer streamed in the browser (SSE through CORS)", answered);
     }
     await page.screenshot(dev ? "12-web-dev-local" : "11-web-cue");
+    if (!dev) {
+      const shareText = await page.eval<string>(`document.querySelector('[data-testid=solve-card]')?.textContent ?? ''`);
+      record("web: the screen solver says a browser can't hide from sharing", /can't hide this page from screen sharing/.test(shareText));
+      await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "4", ctrlKey: true }))`);
+      const note = await page.waitFor(`/Not available in a browser/.test(document.querySelector('[aria-label=Settings] [aria-label=Overlay]')?.textContent ?? '')`, 3000);
+      record("web: Settings explains the overlay is part of the Windows app", note);
+      await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", ctrlKey: true }))`);
+      // Chromium's picker is auto-accepted here, so a shared frame should reach the solver.
+      await page.eval(`document.querySelector('[data-testid=capture-solve]').click()`);
+      const outcome = await page.waitFor(
+        `document.querySelector('[data-testid=solve-card]')?.classList.contains('done') && /def two_sum/.test(document.querySelector('[data-testid=solve-text]')?.innerText ?? '') || document.querySelector('[data-testid=solve-error]')`,
+        15_000,
+      );
+      const error = await page.eval<string>(`document.querySelector('[data-testid=solve-error]')?.textContent ?? ''`);
+      record("web: capture takes a frame from a shared screen and solves it (or explains why not)", outcome, error || "solved from a shared frame");
+    }
     page.close();
   } finally {
     browser.kill();
@@ -509,7 +529,219 @@ async function webScenario(variant: "preview-cloud" | "dev-local" = "preview-clo
   }
 }
 
+// ---------- Overlay and screen solver ----------
+
+const SOLUTION = [
+  "## Problem",
+  "Return the indices of the two numbers that add up to target.",
+  "",
+  "## Approach",
+  "- One pass with a hash map from value to index.",
+  "",
+  "## Code",
+  "```python",
+  "def two_sum(nums, target):",
+  "    seen = {}",
+  "    for i, n in enumerate(nums):",
+  "        if target - n in seen:",
+  "            return [seen[target - n], i]",
+  "        seen[n] = i",
+  "```",
+  "",
+  "## Complexity",
+  "- Time O(n): one pass. Space O(n): the map.",
+].join("\n");
+
+/** Width and height from a base64 PNG's IHDR chunk. */
+function pngSize(base64: string): { width: number; height: number } {
+  const bytes = Buffer.from(base64.slice(0, 64), "base64");
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+}
+
+/** How much of a screen rectangle looks like SwiftCue, as seen by a separate app capturing the screen. */
+async function probeScreen(rect: { x: number; y: number; w: number; h: number }): Promise<number> {
+  const probe = spawn(electron, [path.join(root, "tests/e2e/fixtures/screen-probe.cjs"), String(rect.x), String(rect.y), String(rect.w), String(rect.h)], {
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  let out = "";
+  probe.stdout?.on("data", (d) => (out += d));
+  await new Promise((resolve) => probe.on("exit", resolve));
+  const line = /PROBE (.*)/.exec(out)?.[1];
+  if (!line) throw new Error("The screen probe printed nothing");
+  return (JSON.parse(line) as { swiftcue: number }).swiftcue;
+}
+
+/** Presses keys through Windows (SendInput), as a person would: proves the global shortcut, not just the code behind it. */
+function sendKeys(keys: string) {
+  const ps = spawn("powershell", ["-NoProfile", "-Command", `(New-Object -ComObject WScript.Shell).SendKeys('${keys}')`], { stdio: "ignore" });
+  return new Promise((resolve) => ps.on("exit", resolve));
+}
+
+async function overlayScenario() {
+  const anthropic = await startMockAnthropic({
+    thinkingMs: 400,
+    wordMs: 12,
+    answer: (body) => {
+      const content = (body.messages as Array<{ content: unknown }>)[0]!.content;
+      return typeof content === "string" ? groundedAnswer(systemText(body), questionOf(content)) : SOLUTION;
+    },
+  });
+  const server = serve({
+    fetch: createApp({ ...configFromEnv({}), log: null, anthropicApiKey: anthropic.apiKey, anthropicBaseUrl: anthropic.url }).fetch,
+    hostname: "127.0.0.1",
+    port: 8793,
+  });
+  const { page, proc, logs } = await launch(
+    { settings: { mode: "cloud", serverUrl: "http://127.0.0.1:8793", interviewerSource: "system" }, documents: [RESUME_DOC] },
+    9347,
+    { fakeMic: false },
+  );
+  let overlay: Page | null = null;
+  const solveRequests = () => anthropic.requests.filter((r) => typeof (r.body.messages as Array<{ content: unknown }>)[0]!.content !== "string");
+  try {
+    // Global shortcuts are registered with Windows and reported in Settings.
+    await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "4", ctrlKey: true }))`);
+    await page.waitFor(`document.querySelector('[data-testid=shortcut-state-toggleOverlay]')`, 5000);
+    const states = await page.eval<string[]>(`[...document.querySelectorAll('[data-testid^=shortcut-state-]')].map((e) => e.dataset.testid.replace('shortcut-state-', '') + '=' + e.textContent)`);
+    record("overlay: all five global shortcuts registered with Windows", states.length === 5 && states.every((s) => s.endsWith("=Active")), states.join(", "));
+    await page.eval(`document.querySelector('[aria-label=Settings] [aria-label=Overlay]').scrollIntoView({ block: "start" })`);
+    await page.screenshot("13-settings-overlay-shortcuts");
+    await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", ctrlKey: true }))`);
+
+    // Open the overlay from the session.
+    await page.eval(`document.querySelector('[data-testid=overlay-toggle]').click()`);
+    overlay = await Page.connect(9347, "#overlay");
+    await overlay.send("Page.enable");
+    const shown = await overlay.waitFor(`document.querySelector('[data-testid=overlay] .ov-head')`, 8000);
+    record("overlay: opens as its own always-on-top window", shown);
+    const pressed = await page.waitFor(`document.querySelector('[data-testid=overlay-toggle]')?.getAttribute('aria-pressed') === 'true'`, 3000);
+    record("overlay: the dashboard knows it is showing", pressed);
+    const hidden = await overlay.waitFor(`document.querySelector('[data-testid=ov-protected]')?.textContent === 'Hidden from screen capture'`, 3000);
+    record("overlay: content protection is on (excluded from screen capture)", hidden);
+
+    // A question asked in the dashboard streams into the overlay.
+    await page.eval(`(() => {
+      const input = document.querySelector('input[aria-label="Type a question"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Tell me about a time you disagreed with a product manager");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await sleep(100);
+    await page.click("Show cue");
+    const mirrored = await overlay.waitFor(`/I held the release/.test(document.querySelector('[data-testid=ov-answer]')?.innerText ?? '') && document.querySelector('[data-testid=ov-cue]')`, 15_000);
+    record("overlay: shows the cue and the streamed AI answer", mirrored, (await overlay.eval<string>(`document.querySelector('[data-testid=ov-question]')?.textContent ?? ''`)).slice(0, 60));
+    await overlay.screenshot("14-overlay-answer");
+
+    // The overlay's capture button: a real screen capture goes to the solver.
+    await overlay.eval(`document.querySelector('[data-testid=ov-capture]').click()`);
+    const thinking = await overlay.waitFor(`/Thinking/.test(document.querySelector('[data-testid=ov-body]')?.textContent ?? '')`, 8000);
+    record(
+      "overlay: capture switches to the solver and shows the thinking phase",
+      thinking,
+      thinking ? "" : await page.eval<string>(`document.querySelector('[data-testid=solve-error]')?.textContent || document.querySelector('[data-testid=solve-status]')?.textContent || 'no status'`),
+    );
+    const solved = await overlay.waitFor(`/def two_sum/.test(document.querySelector('[data-testid=ov-solve]')?.innerText ?? '')`, 15_000);
+    record("overlay: the solution streams into the overlay", solved);
+    const t0 = Date.now();
+    const inMain = await page.waitFor(`document.querySelector('[data-testid=solve-card]')?.classList.contains('done') && /def two_sum/.test(document.querySelector('[data-testid=solve-text]')?.innerText ?? '')`, 15_000);
+    record(
+      "solver: the same solution is in the dashboard, with a copyable code block",
+      inMain && (await page.eval<boolean>(`[...document.querySelectorAll('[data-testid=solve-card] .code-bar button')].some((b) => b.textContent.includes('Copy'))`)),
+      `done after ${Date.now() - t0} ms, ${solveRequests().length} solve request(s), aborted: ${solveRequests().map((r) => r.aborted).join(",")}`,
+    );
+    const sent = solveRequests()[0];
+    const block = (sent?.body.messages as Array<{ content: Array<{ type: string; source?: { media_type: string; data: string } }> }> | undefined)?.[0]?.content[0];
+    const size = block?.source ? pngSize(block.source.data) : { width: 0, height: 0 };
+    record(
+      "solver: a real PNG screenshot, at most 1920 px, with adaptive thinking and medium effort",
+      block?.type === "image" && block.source?.media_type === "image/png" && size.width > 200 && Math.max(size.width, size.height) <= 1920 &&
+        JSON.stringify(sent?.body.thinking) === '{"type":"adaptive"}' && JSON.stringify(sent?.body.output_config) === '{"effort":"medium"}',
+      `${size.width}x${size.height}`,
+    );
+    const lit = await page.eval<number>(`(async () => {
+      const img = document.querySelector('[data-testid=solve-image]');
+      await img.decode();
+      const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+      const x = c.getContext('2d'); x.drawImage(img, 0, 0);
+      const d = x.getImageData(0, 0, c.width, c.height).data;
+      let lit = 0, n = 0;
+      for (let i = 0; i < d.length; i += 4 * 101) { n++; if (d[i] + d[i + 1] + d[i + 2] > 60) lit++; }
+      return lit / n;
+    })()`);
+    record("solver: the capture is a real picture of the screen, not a blank frame", lit > 0.02, `${Math.round(lit * 100)}% of sampled pixels lit`);
+    await overlay.screenshot("15-overlay-solution");
+    await page.screenshot("16-session-solver");
+
+    // Region: drag over the left half of the capture, solve just that.
+    await page.click("Solve a region");
+    await page.waitFor(`document.querySelector('.region-box img')?.complete`, 3000);
+    await page.eval(`document.querySelector('.region-box').scrollIntoView({ block: "center" })`);
+    await sleep(200);
+    const box = await page.eval<{ x: number; y: number; w: number; h: number }>(`(() => { const r = document.querySelector('.region-box').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
+    const mouse = (type: string, x: number, y: number) => page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+    await mouse("mousePressed", box.x + box.w * 0.05, box.y + box.h * 0.1);
+    await mouse("mouseMoved", box.x + box.w * 0.3, box.y + box.h * 0.4);
+    await mouse("mouseMoved", box.x + box.w * 0.5, box.y + box.h * 0.6);
+    await mouse("mouseReleased", box.x + box.w * 0.5, box.y + box.h * 0.6);
+    const picked = await page.eval<string>(`(document.querySelector('.region-rect')?.getAttribute('style') ?? 'no rect') + ' box=' + ${JSON.stringify(JSON.stringify(box))}`);
+    await page.click("Solve selection");
+    for (let i = 0; i < 50 && solveRequests().length < 2; i += 1) await sleep(100);
+    await page.waitFor(`/def two_sum/.test(document.querySelector('[data-testid=solve-text]')?.innerText ?? '') && document.querySelector('[data-testid=solve-card]')?.classList.contains('done')`, 15_000);
+    const regionShot = solveRequests()[1];
+    const regionData = (regionShot?.body.messages as Array<{ content: Array<{ source?: { data: string } }> }> | undefined)?.[0]?.content[0]?.source?.data;
+    const regionSize = regionData ? pngSize(regionData) : { width: 0, height: 0 };
+    record("solver: a dragged region sends only that part", regionSize.width > 0 && regionSize.width < size.width * 0.6 && regionSize.height < size.height * 0.7, `${regionSize.width}x${regionSize.height} ${regionSize.width ? "" : picked}`);
+
+    // Click-through, opacity: from the overlay, reflected in the dashboard.
+    await overlay.eval(`document.querySelector('[data-testid=ov-click-through]').click()`);
+    const through = await overlay.waitFor(`document.querySelector('[data-testid=ov-click-through-on]')`, 3000);
+    record("overlay: click-through turns on (and says how to turn it off)", through);
+    await overlay.eval(`window.swiftcue.sendOverlay({ type: "clickThrough", on: false })`);
+    await overlay.eval(`window.swiftcue.sendOverlay({ type: "opacity", value: 0.6 })`);
+    await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "4", ctrlKey: true }))`);
+    const synced = await page.waitFor(`document.querySelector('[aria-label=Settings] input[aria-label="Overlay opacity"]')?.value === '60'`, 3000);
+    record("overlay: its opacity slider is saved to Settings", synced);
+
+    // Another app captures the screen where the overlay is: with protection on it must not see SwiftCue.
+    await overlay.eval(`window.swiftcue.sendOverlay({ type: "opacity", value: 1 })`);
+    await sleep(400);
+    const rect = await overlay.eval<{ x: number; y: number; w: number; h: number }>(
+      `({ x: window.screenX + 20, y: window.screenY + 60, w: Math.max(40, window.outerWidth - 40), h: Math.max(40, window.outerHeight - 120) })`,
+    );
+    const seenProtected = await probeScreen(rect);
+
+    // Turning protection off is reflected live in the overlay.
+    await page.eval(`document.querySelector('[aria-label=Settings] button[role=switch][aria-label="Hide SwiftCue from screen sharing"]').click()`);
+    const visible = await overlay.waitFor(`document.querySelector('[data-testid=ov-protected]')?.textContent === 'Visible to screen capture'`, 3000);
+    record("overlay: turning off 'Hide from screen sharing' removes the protection", visible);
+    await sleep(400);
+    const seenUnprotected = await probeScreen(rect);
+    record(
+      "overlay: another app's screen capture can't see it while protected, and can once protection is off",
+      seenUnprotected > 0.5 && seenProtected < seenUnprotected / 2,
+      `SwiftCue pixels seen: ${Math.round(seenProtected * 100)}% protected, ${Math.round(seenUnprotected * 100)}% unprotected`,
+    );
+
+    // The global shortcut, pressed through Windows, hides the overlay.
+    await sendKeys("^+ ");
+    const toggled = await page.waitFor(`document.querySelector('[data-testid=overlay-toggle]')?.getAttribute('aria-pressed') === 'false'`, 4000);
+    record("overlay: Ctrl+Shift+Space from Windows hides it", toggled);
+    await sendKeys("^+ ");
+    const back = await page.waitFor(`document.querySelector('[data-testid=overlay-toggle]')?.getAttribute('aria-pressed') === 'true'`, 4000);
+    record("overlay: and shows it again", back);
+
+    const errors = logs().split(/\r?\n/).filter((l) => /Uncaught|Content Security Policy|Refused/i.test(l));
+    record("overlay: no renderer errors or CSP violations", errors.length === 0, errors.slice(0, 2).join(" | "));
+  } finally {
+    overlay?.close();
+    page.close();
+    await quit(proc);
+    server.close();
+    await anthropic.close();
+  }
+}
+
 const SCENARIOS: Record<string, () => Promise<void>> = {
+  overlay: overlayScenario,
   web: () => webScenario("preview-cloud"),
   webdev: () => webScenario("dev-local"),
   ui: uiScenario,

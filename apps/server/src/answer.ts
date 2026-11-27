@@ -23,31 +23,51 @@ const FALLBACK_MODELS = new Set(["claude-opus-5-5", "claude-sonnet-5-5"]);
  *   only the question changes between requests.
  * - Refusals fall back server-side to Anthropic's recommended model where supported.
  */
-export async function streamAnswer(c: Context, client: Anthropic, request: AnswerRequest, log: ((line: string) => void) | null = null) {
-  const started = performance.now();
-  const fallback = FALLBACK_MODELS.has(request.model);
-
-  return streamSSE(c, async (sse) => {
-    const send = (event: AnswerEvent) => sse.writeSSE({ data: JSON.stringify(event) });
-    const stream = client.beta.messages.stream({
+export function streamAnswer(c: Context, client: Anthropic, request: AnswerRequest, log: ((line: string) => void) | null = null) {
+  return streamMessages(
+    c,
+    client,
+    {
       model: request.model,
       max_tokens: 8000,
-      ...(fallback ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {}),
+      ...fallbackFor(request.model),
       output_config: { effort: "low" },
       system: [
         { type: "text", text: ANSWER_RULES },
         { type: "text", text: buildProfileBlock(request.profile), cache_control: { type: "ephemeral" } },
       ],
       messages: [{ role: "user", content: buildQuestionMessage(request) }],
-    });
+    },
+    "answer",
+    log,
+  );
+}
+
+type StreamParams = Parameters<Anthropic["beta"]["messages"]["stream"]>[0];
+
+/** Refusals fall back server-side to Anthropic's recommended model, where the model supports it. */
+export function fallbackFor(model: string) {
+  return FALLBACK_MODELS.has(model) ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {};
+}
+
+/** Runs one streaming Messages request and relays it to the app as AnswerEvents. */
+export function streamMessages(c: Context, client: Anthropic, params: StreamParams, label: string, log: ((line: string) => void) | null) {
+  const started = performance.now();
+  return streamSSE(c, async (sse) => {
+    const send = (event: AnswerEvent) => sse.writeSSE({ data: JSON.stringify(event) });
+    const stream = client.beta.messages.stream(params);
     // The app stops reading when the question changes: stop paying for that answer too.
     sse.onAbort(() => stream.abort());
 
     let ttftMs: number | null = null;
+    let thinking = false;
     try {
-      await send({ type: "start", model: request.model });
+      await send({ type: "start", model: params.model });
       for await (const event of stream) {
-        if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+        if (event.type === "content_block_start" && event.content_block.type === "thinking" && !thinking) {
+          thinking = true;
+          await send({ type: "thinking" });
+        } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
           if (ttftMs === null) ttftMs = Math.round(performance.now() - started);
           await send({ type: "delta", text: event.delta.text });
         }
@@ -55,7 +75,7 @@ export async function streamAnswer(c: Context, client: Anthropic, request: Answe
       const message = await stream.finalMessage();
       const usage = message.usage;
       log?.(
-        `answer model=${message.model} stop=${message.stop_reason} first-words=${ttftMs ?? "-"}ms ` +
+        `${label} model=${message.model} stop=${message.stop_reason} first-words=${ttftMs ?? "-"}ms ` +
           `input=${usage.input_tokens} cache read=${usage.cache_read_input_tokens ?? 0} cache write=${usage.cache_creation_input_tokens ?? 0} output=${usage.output_tokens}`,
       );
       await send({
@@ -72,7 +92,7 @@ export async function streamAnswer(c: Context, client: Anthropic, request: Answe
       });
     } catch (error) {
       if (error instanceof Anthropic.APIUserAbortError) return;
-      log?.(`answer failed: ${error instanceof Error ? error.message : String(error)}`);
+      log?.(`${label} failed: ${error instanceof Error ? error.message : String(error)}`);
       await send({ type: "error", message: describe(error) });
     }
   });

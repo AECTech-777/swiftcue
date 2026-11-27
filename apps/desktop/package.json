@@ -1,7 +1,7 @@
 {
   "name": "@swiftcue/desktop",
   "productName": "SwiftCue",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "SwiftCue for Windows.",
@@ -20,7 +20,8 @@
     "esbuild": "^0.28.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "vite": "^8.3.8"
+    "vite": "^8.3.8",
+    "@swiftcue/shared": "*"
   },
   "build": {
     "appId": "com.swiftcue.desktop",

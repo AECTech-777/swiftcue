@@ -8,6 +8,8 @@ export interface MockOllamaOptions {
   wordMs?: number;
   /** Allowed browser origin (Ollama's OLLAMA_ORIGINS). Default: any. */
   origin?: string;
+  /** POST /api/show capabilities per model. A model not listed gets ["completion"]. */
+  capabilities?: Record<string, string[]>;
 }
 
 export async function startMockOllama(options: MockOllamaOptions = {}) {
@@ -20,6 +22,14 @@ export async function startMockOllama(options: MockOllamaOptions = {}) {
     if (req.method === "GET" && req.url === "/api/tags") {
       res.writeHead(200, { "Content-Type": "application/json" });
       return void res.end(JSON.stringify({ models: models.map((name) => ({ name, model: name, size: 2_000_000_000 })) }));
+    }
+    if (req.method === "POST" && req.url === "/api/show") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const { model } = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { model: string };
+      if (!models.includes(model)) return void res.writeHead(404, { "Content-Type": "application/json" }).end(JSON.stringify({ error: "model not found" }));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return void res.end(JSON.stringify({ capabilities: options.capabilities?.[model] ?? ["completion"] }));
     }
     if (req.method === "POST" && req.url === "/api/chat") {
       const chunks: Buffer[] = [];

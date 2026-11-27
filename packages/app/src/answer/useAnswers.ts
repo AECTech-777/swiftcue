@@ -54,7 +54,9 @@ export function useAnswers(inputs: Inputs) {
   return { state, controller: controller.current };
 }
 
-function providerFor(settings: AppSettings): AnswerProvider | null {
+export function providerFor(settings: AppSettings): AnswerProvider | null {
   if (!settings.aiEnabled) return null;
-  return settings.mode === "cloud" ? new CloudAnswers(settings.serverUrl) : new OllamaAnswers(settings.ollamaUrl, settings.ollamaModel);
+  return settings.mode === "cloud"
+    ? new CloudAnswers(settings.serverUrl)
+    : new OllamaAnswers(settings.ollamaUrl, settings.ollamaModel, undefined, settings.ollamaVisionModel);
 }

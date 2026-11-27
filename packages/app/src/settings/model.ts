@@ -1,4 +1,12 @@
-import { CLOUD_MODELS, DEFAULT_CLOUD_MODEL } from "@swiftcue/shared";
+import {
+  clampOpacity,
+  CLOUD_MODELS,
+  CODE_LANGUAGES,
+  DEFAULT_CLOUD_MODEL,
+  DEFAULT_SHORTCUTS,
+  readShortcuts,
+  type ShortcutAction,
+} from "@swiftcue/shared";
 
 /** Where speech-to-text runs. */
 export type Mode = "cloud" | "local";
@@ -25,6 +33,16 @@ export interface AppSettings {
   ollamaUrl: string;
   /** Ollama model name; empty means the first installed model. */
   ollamaModel: string;
+  /** Ollama model for screenshots; empty means the answer model. */
+  ollamaVisionModel: string;
+  /** Language for screen-solver code; "auto" matches the screenshot. */
+  codeLanguage: string;
+  /** Desktop: keep SwiftCue's windows out of screen capture and screen sharing. */
+  hideFromCapture: boolean;
+  /** Desktop: overlay window opacity, 0.35 to 1. */
+  overlayOpacity: number;
+  /** Desktop: global shortcuts. "" turns one off. */
+  shortcuts: Record<ShortcutAction, string>;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -39,6 +57,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   cloudModel: DEFAULT_CLOUD_MODEL,
   ollamaUrl: "http://127.0.0.1:11434",
   ollamaModel: "",
+  ollamaVisionModel: "",
+  codeLanguage: "auto",
+  hideFromCapture: true,
+  overlayOpacity: 0.95,
+  shortcuts: DEFAULT_SHORTCUTS,
 };
 
 export function readSettings(raw: unknown): AppSettings {
@@ -57,6 +80,12 @@ export function readSettings(raw: unknown): AppSettings {
     cloudModel: typeof v.cloudModel === "string" && CLOUD_MODELS.some((m) => m.id === v.cloudModel) ? v.cloudModel : d.cloudModel,
     ollamaUrl: typeof v.ollamaUrl === "string" && isHttpUrl(v.ollamaUrl) ? v.ollamaUrl : d.ollamaUrl,
     ollamaModel: typeof v.ollamaModel === "string" ? v.ollamaModel : d.ollamaModel,
+    ollamaVisionModel: typeof v.ollamaVisionModel === "string" ? v.ollamaVisionModel : d.ollamaVisionModel,
+    codeLanguage:
+      v.codeLanguage === "auto" || (CODE_LANGUAGES as readonly unknown[]).includes(v.codeLanguage) ? (v.codeLanguage as string) : d.codeLanguage,
+    hideFromCapture: typeof v.hideFromCapture === "boolean" ? v.hideFromCapture : d.hideFromCapture,
+    overlayOpacity: v.overlayOpacity === undefined ? d.overlayOpacity : clampOpacity(v.overlayOpacity),
+    shortcuts: readShortcuts(v.shortcuts),
   };
 }
 

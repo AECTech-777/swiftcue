@@ -1,11 +1,12 @@
-import { CLOUD_MODELS, type HealthResponse } from "@swiftcue/shared";
+import { CLOUD_MODELS, CODE_LANGUAGES, type HealthResponse, type ShortcutReport } from "@swiftcue/shared";
 import { listOllamaModels } from "../answer/providers";
 import { useEffect, useState } from "react";
 import { usePlatform } from "../platform";
 import { isHttpUrl, type AppSettings, type LocalModel } from "./model";
+import { OverlaySettings } from "./OverlaySettings";
 import type { TranscriberStatus } from "../transcribe/types";
 import { preloadLocalModel } from "../transcribe/whisper";
-import { AlertIcon, CheckIcon, ChipIcon, CloudIcon, DownloadIcon, MicIcon, ShieldIcon, SparkIcon, SpeakerIcon } from "../ui/icons";
+import { AlertIcon, CheckIcon, ChipIcon, CloudIcon, DownloadIcon, MicIcon, ScanIcon, ShieldIcon, SparkIcon, SpeakerIcon } from "../ui/icons";
 import { Segmented, Switch } from "../ui/Switch";
 
 type Check = { state: "idle" | "checking" } | { state: "ok" | "warn" | "error"; text: string };
@@ -14,10 +15,12 @@ export function SettingsPage({
   settings,
   onChange,
   listening,
+  shortcutReport = null,
 }: {
   settings: AppSettings;
   onChange: (partial: Partial<AppSettings>) => void;
   listening: boolean;
+  shortcutReport?: ShortcutReport | null;
 }) {
   const platform = usePlatform();
   const [serverDraft, setServerDraft] = useState(settings.serverUrl);
@@ -314,6 +317,76 @@ export function SettingsPage({
               </>
             )}
           </section>
+
+          <section className="card" aria-label="Screen solver">
+            <header className="card-head">
+              <ScanIcon />
+              Screen solver
+            </header>
+            <div className="setting-row">
+              <div className="label">
+                <strong>Code language</strong>
+                <span>
+                  {settings.codeLanguage === "auto"
+                    ? "Matches the starter code or editor in the screenshot; Python when there is none."
+                    : `Solutions are written in ${settings.codeLanguage}.`}
+                </span>
+              </div>
+              <div className="control">
+                <select
+                  className="input"
+                  aria-label="Code language for solutions"
+                  value={settings.codeLanguage}
+                  onChange={(event) => onChange({ codeLanguage: event.target.value })}
+                >
+                  <option value="auto">Match the problem</option>
+                  {CODE_LANGUAGES.map((language) => (
+                    <option key={language} value={language}>
+                      {language}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {settings.mode === "cloud" ? (
+              <div className="setting-row">
+                <div className="label">
+                  <strong>Model</strong>
+                  <span>
+                    {CLOUD_MODELS.find((model) => model.id === settings.cloudModel)?.label ?? "Claude"}, the same as AI answers. It reasons before it
+                    writes, so the first words take a few seconds.
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="setting-row">
+                <div className="label">
+                  <strong>Vision model</strong>
+                  <span>
+                    Screenshots need an Ollama model that reads images, such as qwen2.5vl or llama3.2-vision.{" "}
+                    {settings.ollamaVisionModel ? `Uses ${settings.ollamaVisionModel}.` : "Uses the answer model."}
+                  </span>
+                </div>
+                <div className="control">
+                  <select
+                    className="input"
+                    aria-label="Ollama vision model"
+                    value={settings.ollamaVisionModel}
+                    onChange={(event) => onChange({ ollamaVisionModel: event.target.value })}
+                  >
+                    <option value="">Same as answers</option>
+                    {[...new Set([...ollama.models, settings.ollamaVisionModel].filter(Boolean))].map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+          </section>
+
+          <OverlaySettings settings={settings} onChange={onChange} report={shortcutReport} />
 
           <section className="card" aria-label="Audio">
             <header className="card-head">

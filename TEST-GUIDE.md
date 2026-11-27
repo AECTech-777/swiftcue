@@ -8,7 +8,7 @@ npm test
 npm run e2e
 ```
 
-**Unit tests (52):**
+**Unit tests (62):**
 
 - Engine (16): question detection, story matching, the confirm rules, the "Do not claim" guard, follow-ups, speech checks, and no network calls.
 - Audio and transcription (9):
@@ -21,29 +21,37 @@ npm run e2e
   - Profile building and document validation.
   - SSE parsing.
   - Cloud answers through the real server and the official SDK; local answers through a mock of Ollama.
-- Server (14):
+- Screen solver, shortcuts and overlay settings (7):
+  - A solve goes capturing, waiting, thinking, streaming, done. A new capture cancels the old one, and its late words never leak in. Stop keeps what arrived.
+  - A cloud solve goes through the real server with the screenshot as an image block. A local solve sends Ollama the image, and a model without vision is refused before anything is sent.
+  - Key presses become shortcuts from the physical key. Shift-only and bare keys are rejected, and stored shortcuts are validated.
+  - Opacity can't go below 35%.
+- Server (17):
   - Speech tokens, CORS, rate limits.
   - Answers stream through the official Anthropic SDK to a mock Messages API. The request carries `effort: low`, a cached system prompt that stays byte-identical across questions, and `fallbacks: "default"` (none for Haiku).
   - Refusals and API errors are reported clearly, and the upstream request is cancelled when the app stops reading.
   - Bad input is rejected before Claude is called.
+  - Screen solves send the image block, adaptive thinking, `effort: medium` and the fallback; a "thinking" event comes before the text. Bad images (type, base64, size) are rejected.
 
 **End to end (`npm run e2e`):** drives the built app over the DevTools protocol, with real spoken audio from `tests/e2e/fixtures/question.wav` as the microphone.
 
 | Scenario | What it proves |
 | --- | --- |
+| `overlay` | All five global shortcuts register with Windows. The overlay opens as its own window with capture protection on, and mirrors the cue and AI answer. Its capture button takes a real screenshot (not blank, at most 1920 px) that the solver answers in the overlay and the dashboard. A dragged region sends only that part. A separate app capturing the screen sees none of the overlay while it is protected, and sees it once protection is off. Click-through, opacity synced to Settings, and Ctrl+Shift+Space pressed through Windows hides and shows it. |
 | `ui` | Keyboard navigation, Settings switches, a typed coding question shows the code pane |
 | `cloud` | Mic audio streamed as 16-bit PCM, an early cue while the question is still arriving, the final cue, the "Do not claim" warning. The AI answer streams from Claude through the server, starts early, is grounded in the resume and story, and shows time to first words. Also a clean close, and a clear error when the server is down. |
 | `local` | Whisper downloads and loads, transcribes the spoken question, builds the cue; Ollama answers from the same profile |
 | `documents` | A real PDF and Word file are uploaded through the file input, read on the device, typed by name, counted, and kept after a reload |
 | `loopback` | System audio opens with no picker, or fails with a clear message |
-| `web` / `webdev` | The browser build and the dev server: cloud transcription and AI answers through CORS, and local Whisper |
+| `web` / `webdev` | The browser build and the dev server: cloud transcription and AI answers through CORS, and local Whisper. The screen solver solves a frame from a shared screen, and the page says a browser can't hide from sharing. |
 
 Run one scenario with `npx tsx tests/e2e/run.ts cloud`.
 
 The e2e run cannot check two things on a machine like the build PC, so check them by hand:
 
 - Loopback carries real call audio when the machine has a sound output device (step 4 below).
-- The real Claude API accepts the request (step 10 below). The tests use a faithful mock.
+- The real Claude API accepts the request (steps 10 and 12 below). The tests use a faithful mock.
+- Capture protection hides SwiftCue in a real meeting app's screen share (step 13 below). The e2e run already proves it against a separate app capturing the screen.
 
 ## Manual
 
@@ -75,3 +83,15 @@ Run `npm run server` (with `DEEPGRAM_API_KEY` set) and `npm run dev`, or use `np
     - On a second question, the server log line for that answer shows `cache read` above 0.
     - Asking about something not in your profile gives an honest "closest experience" answer, not invented experience.
 11. **Local AI.** Install Ollama and run `ollama pull llama3.2`. In Settings → Local, choose **Check**; it lists the model. Ask a question: the answer comes from Ollama.
+12. **Overlay and screen solver.** In the Windows app, press **Ctrl+Shift+Space**: the overlay appears top right without taking focus. Open a coding problem (for example a LeetCode page) and press **Ctrl+Shift+Enter**.
+
+    Expected:
+    - The overlay switches to **Screen solver**, shows **Thinking…**, then streams the problem, approach, code, complexity and edge cases.
+    - The code is in the language of the page's starter code.
+    - In the dashboard, **Solve a region** lets you drag over just the problem and solve again.
+    - The click-through button (or **Ctrl+Shift+M**) lets clicks pass through the overlay; press **Ctrl+Shift+M** again to use it.
+13. **Hidden from screen sharing.** Start a Teams, Zoom or Meet call (or OBS) and share your whole screen. Look at what the other side sees, or at OBS's preview.
+
+    Expected:
+    - SwiftCue's dashboard and overlay are not in the shared picture.
+    - Turn off **Settings → Overlay → Hide SwiftCue from screen sharing**: both windows appear in the share, and the overlay footer says "Visible to screen capture".

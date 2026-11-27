@@ -37,6 +37,28 @@ The card can appear while the question is still being asked. Once the question e
   - Refusals fall back server-side to Anthropic's recommended model (`fallbacks: "default"`; not available on Haiku).
 - **Documents.** Add PDF, Word (.docx) or text files on the **Documents** page, or paste text. Files are read on the device. Switch each one on or off for answers.
 
+### Overlay and screen solver
+
+- **Overlay** (Windows app). A small window that stays on top of the meeting or editor. It shows the status, the question, the cue, the AI answer and the screen solver.
+  - It opens without taking focus, so typing stays where it was.
+  - Drag its top bar to move it; it remembers where you put it.
+  - Click-through lets clicks pass to the app underneath. It has its own opacity slider.
+- **Hide from screen sharing** (on by default). Windows leaves SwiftCue's windows out of screen sharing, recordings and screenshots (Windows 10 2004 and later). Turn it off in Settings.
+- **Screen solver.** Show a coding problem on screen and capture it. A vision model returns the problem, approach, code, complexity, edge cases, and how to explain it.
+  - Desktop: the screen under the mouse, any screen, or a chosen window. SwiftCue's windows are never in the capture.
+  - Browser: you share a screen, window or tab once, and each capture takes a fresh frame.
+  - "Solve a region" crops the last capture. The code language matches the problem's starter code unless you choose one.
+  - Cloud: Claude reasons first (`effort: medium`), so the first words take a few seconds. Local: an Ollama vision model such as `qwen2.5vl`.
+- **Global shortcuts** (Windows app, remappable in Settings):
+
+  | Action | Default |
+  | --- | --- |
+  | Show or hide the overlay | Ctrl+Shift+Space |
+  | Capture the screen and solve | Ctrl+Shift+Enter |
+  | Start or stop listening | Ctrl+Shift+L |
+  | Clear | Ctrl+Shift+Backspace |
+  | Click-through on or off | Ctrl+Shift+M |
+
 Where the interviewer is heard from:
 
 - **Call audio**: on the desktop app, everything the PC plays (Zoom, Teams, Meet), with no picker. In the browser, you pick the meeting tab and turn on "Share tab audio". Your microphone becomes a separate channel, so SwiftCue knows who said what.
@@ -48,10 +70,10 @@ Where the interviewer is heard from:
 | --- | --- |
 | `packages/engine` | On-device analysis: question detection, story retrieval, cue, speech check. No network calls. |
 | `packages/app` | The React interface, audio capture and transcription, shared by desktop and web |
-| `packages/shared` | API types shared by the server and clients |
+| `packages/shared` | API types, prompts, and the overlay and shortcut protocol, shared by the server and clients |
 | `apps/desktop` | The Electron app for Windows |
 | `apps/web` | The browser app (Chromium browsers) |
-| `apps/server` | Issues short-lived Deepgram tokens and streams Claude answers. API keys stay here. |
+| `apps/server` | Issues short-lived Deepgram tokens, and streams Claude answers and screen solutions. API keys stay here. |
 
 ## Run
 
@@ -68,7 +90,7 @@ The server reads these settings:
 | --- | --- | --- |
 | `DEEPGRAM_API_KEY` | none | Turns on cloud transcription. The key never leaves the server. |
 | `ANTHROPIC_API_KEY` | none | Turns on cloud AI answers. The key never leaves the server. |
-| `ANSWER_RATE_LIMIT_PER_MINUTE` | `60` | AI answers per client per minute |
+| `ANSWER_RATE_LIMIT_PER_MINUTE` | `60` | AI answers and screen solves per client per minute |
 | `HOST` / `PORT` | `127.0.0.1` / `8787` | It refuses to listen beyond localhost without `SWIFTCUE_CLIENT_KEY`. |
 | `SWIFTCUE_CLIENT_KEY` | none | Makes clients send `Authorization: Bearer <key>`. |
 | `ALLOWED_ORIGINS` | `app://swiftcue,http://localhost:5184,http://localhost:5185` | CORS |
@@ -97,6 +119,7 @@ npm run e2e        # builds, then drives the real app with spoken audio
 - cloud mode, through the real server, with mocks of Deepgram and Anthropic's Messages API driven by the official SDK
 - local mode, with real Whisper (downloads tiny.en on first run) and a mock of Ollama
 - uploading a real PDF and Word file
+- the overlay window, a real screen capture solved through the server, a dragged region, and the global shortcut pressed through Windows
 - system-audio loopback
 - the web app, built and on the dev server
 

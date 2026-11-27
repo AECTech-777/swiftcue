@@ -22,6 +22,8 @@ export interface MockAnthropicOptions {
   refuse?: boolean;
   /** Respond with this HTTP error status instead of a stream. */
   failStatus?: number;
+  /** Send a thinking block, lasting this long, before the text. */
+  thinkingMs?: number;
 }
 
 export async function startMockAnthropic(options: MockAnthropicOptions = {}) {
@@ -76,15 +78,23 @@ export async function startMockAnthropic(options: MockAnthropicOptions = {}) {
       res.end();
       return;
     }
-    send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+    let index = 0;
+    if (options.thinkingMs !== undefined) {
+      send("content_block_start", { index, content_block: { type: "thinking", thinking: "", signature: "" } });
+      await sleep(options.thinkingMs);
+      send("content_block_delta", { index, delta: { type: "signature_delta", signature: "sig-mock" } });
+      send("content_block_stop", { index });
+      index += 1;
+    }
+    send("content_block_start", { index, content_block: { type: "text", text: "" } });
     const text = (options.answer ?? defaultAnswer)(body);
     const words = text.split(/(?<= )/);
     for (const word of words) {
       if (res.destroyed) return;
-      send("content_block_delta", { index: 0, delta: { type: "text_delta", text: word } });
+      send("content_block_delta", { index, delta: { type: "text_delta", text: word } });
       await sleep(options.wordMs ?? 5);
     }
-    send("content_block_stop", { index: 0 });
+    send("content_block_stop", { index });
     send("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: words.length } });
     send("message_stop", {});
     open = false;
@@ -105,8 +115,11 @@ export async function startMockAnthropic(options: MockAnthropicOptions = {}) {
 }
 
 function defaultAnswer(body: Record<string, unknown>): string {
-  const messages = body.messages as Array<{ content: string }>;
-  const question = /<question[^>]*>\n([\s\S]*?)\n<\/question>/.exec(messages[0]?.content ?? "")?.[1] ?? "?";
+  const messages = body.messages as Array<{ content: unknown }>;
+  const content = messages[0]?.content;
+  // A screen solve: the content is an image block plus text.
+  if (typeof content !== "string") return "## Problem\nReturn the indices of two numbers that add up to target.\n\n## Code\n```python\ndef two_sum(nums, target):\n    seen = {}\n    for i, n in enumerate(nums):\n        if target - n in seen:\n            return [seen[target - n], i]\n        seen[n] = i\n```\n\n## Complexity\n- Time O(n), space O(n).";
+  const question = /<question[^>]*>\n([\s\S]*?)\n<\/question>/.exec(content ?? "")?.[1] ?? "?";
   return `I would answer "${question}" with my billing story.\n- Held the release\n- Fixed the retry bug`;
 }
 

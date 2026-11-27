@@ -51,9 +51,11 @@ export interface AnswerRequest {
   matchedStory: string | null;
 }
 
-/** Server-sent events from POST /v1/answer, one JSON object per `data:` line. */
+/** Server-sent events from POST /v1/answer and /v1/solve, one JSON object per `data:` line. */
 export type AnswerEvent =
   | { type: "start"; model: string }
+  /** The model started reasoning before writing. Sent once. */
+  | { type: "thinking" }
   | { type: "delta"; text: string }
   | {
       type: "done";

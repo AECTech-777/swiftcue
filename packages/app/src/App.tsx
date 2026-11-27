@@ -1,6 +1,6 @@
 import { missingRoutine, type RoutineAnswer, type Story } from "@swiftcue/engine";
-import { CLOUD_MODELS } from "@swiftcue/shared";
-import { useCallback, useEffect, useState } from "react";
+import { CLOUD_MODELS, type ShortcutReport } from "@swiftcue/shared";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DocumentsPage } from "./documents/DocumentsPage";
 import { readDocuments, type ContextDocument } from "./documents/model";
 import { usePlatform } from "./platform";
@@ -71,6 +71,31 @@ export function App() {
       if (partial.alwaysOnTop !== undefined) void platform.window?.setAlwaysOnTop(partial.alwaysOnTop);
     },
     [platform.window, store],
+  );
+
+  // Desktop: global shortcuts, capture protection and overlay opacity follow the settings.
+  const [shortcutReport, setShortcutReport] = useState<ShortcutReport | null>(null);
+  const { shortcuts, hideFromCapture, overlayOpacity } = settings;
+  useEffect(() => {
+    if (!loaded || !platform.overlay) return;
+    let cancel = false;
+    void platform.overlay.configure({ shortcuts, hideFromCapture, overlayOpacity }).then((report) => {
+      if (!cancel) setShortcutReport(report);
+    });
+    return () => {
+      cancel = true;
+    };
+  }, [loaded, platform.overlay, shortcuts, hideFromCapture, overlayOpacity]);
+
+  // The overlay has its own opacity slider: keep the setting in step with it.
+  const opacityRef = useRef(overlayOpacity);
+  opacityRef.current = overlayOpacity;
+  useEffect(
+    () =>
+      platform.overlay?.onStatus((status) => {
+        if (Math.abs(status.opacity - opacityRef.current) > 0.001) updateSettings({ overlayOpacity: status.opacity });
+      }),
+    [platform.overlay, updateSettings],
   );
 
   useEffect(() => {
@@ -158,6 +183,7 @@ export function App() {
         settings={settings}
         onListening={setListening}
         onOpenSettings={() => setPage("settings")}
+        onSettings={updateSettings}
       />
       <section className="page" hidden={page !== "stories"} aria-label="Stories">
         <StoryBank stories={stories} routine={routine} onChange={setStories} onRoutine={setRoutine} />
@@ -166,7 +192,7 @@ export function App() {
         <DocumentsPage documents={documents} stories={stories} routine={routine} onChange={setDocuments} />
       </section>
       <section className="page" hidden={page !== "settings"} aria-label="Settings">
-        <SettingsPage settings={settings} onChange={updateSettings} listening={listening} />
+        <SettingsPage settings={settings} onChange={updateSettings} listening={listening} shortcutReport={shortcutReport} />
       </section>
     </div>
   );

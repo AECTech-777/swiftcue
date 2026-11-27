@@ -2,23 +2,31 @@ import {
   ANSWER_RULES,
   buildProfileBlock,
   buildQuestionMessage,
+  buildSolveText,
+  SOLVE_RULES,
   type AnswerEvent,
   type AnswerRequest,
   type ApiError,
+  type SolveRequest,
 } from "@swiftcue/shared";
 
 export interface AnswerHandlers {
   onDelta(text: string): void;
   onDone(info: { stopReason: string; model: string }): void;
+  /** The model is reasoning before it writes. */
+  onThinking?(): void;
 }
 
 /** Cloud (Claude through the SwiftCue server) and local (Ollama) implement this. */
 export interface AnswerProvider {
   readonly kind: "cloud" | "local";
+  /** Answers an interview question from the candidate's profile. */
   stream(request: AnswerRequest, handlers: AnswerHandlers, signal: AbortSignal): Promise<void>;
+  /** Solves the coding problem in a screenshot. */
+  solve(request: SolveRequest, handlers: AnswerHandlers, signal: AbortSignal): Promise<void>;
 }
 
-/** Claude, through POST /v1/answer on the SwiftCue server. The API key stays on the server. */
+/** Claude, through the SwiftCue server. The API key stays on the server. */
 export class CloudAnswers implements AnswerProvider {
   readonly kind = "cloud";
   constructor(
@@ -26,14 +34,22 @@ export class CloudAnswers implements AnswerProvider {
     private readonly fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
   ) {}
 
-  async stream(request: AnswerRequest, handlers: AnswerHandlers, signal: AbortSignal): Promise<void> {
+  stream(request: AnswerRequest, handlers: AnswerHandlers, signal: AbortSignal): Promise<void> {
+    return this.post("/v1/answer", request, handlers, signal);
+  }
+
+  solve(request: SolveRequest, handlers: AnswerHandlers, signal: AbortSignal): Promise<void> {
+    return this.post("/v1/solve", request, handlers, signal);
+  }
+
+  private async post(path: string, body: unknown, handlers: AnswerHandlers, signal: AbortSignal): Promise<void> {
     const base = this.serverUrl.replace(/\/+$/, "");
     let res: Response;
     try {
-      res = await this.fetchImpl(`${base}/v1/answer`, {
+      res = await this.fetchImpl(`${base}${path}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(request),
+        body: JSON.stringify(body),
         signal,
       });
     } catch (error) {
@@ -41,30 +57,70 @@ export class CloudAnswers implements AnswerProvider {
       throw new Error(`The SwiftCue server at ${base} could not be reached.`);
     }
     if (!res.ok || !res.body) {
-      const body = (await res.json().catch(() => null)) as ApiError | null;
-      throw new Error(body?.error ?? `The SwiftCue server answered ${res.status}.`);
+      const failure = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(failure?.error ?? `The SwiftCue server answered ${res.status}.`);
     }
     for await (const data of sseData(res.body)) {
       const event = JSON.parse(data) as AnswerEvent;
       if (event.type === "delta") handlers.onDelta(event.text);
+      else if (event.type === "thinking") handlers.onThinking?.();
       else if (event.type === "done") handlers.onDone({ stopReason: event.stopReason, model: event.model });
       else if (event.type === "error") throw new Error(event.message);
     }
   }
 }
 
-/** Local answers from Ollama's chat API. Same prompt as the cloud, nothing leaves the device. */
+type OllamaMessage = { role: "system" | "user"; content: string; images?: string[] };
+
+/** Local answers from Ollama's chat API. Same prompts as the cloud, nothing leaves the device. */
 export class OllamaAnswers implements AnswerProvider {
   readonly kind = "local";
   constructor(
     private readonly baseUrl: string,
     private readonly model: string,
     private readonly fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+    /** Model for screenshots. Empty: the answer model. */
+    private readonly visionModel = "",
   ) {}
 
+  private get base() {
+    return this.baseUrl.replace(/\/+$/, "");
+  }
+
   async stream(request: AnswerRequest, handlers: AnswerHandlers, signal: AbortSignal): Promise<void> {
-    const base = this.baseUrl.replace(/\/+$/, "");
-    const model = this.model || (await firstOllamaModel(base, this.fetchImpl));
+    const model = this.model || (await firstOllamaModel(this.base, this.fetchImpl));
+    await this.chat(
+      model,
+      [
+        // The same system text every time, so Ollama reuses its cached prefix.
+        { role: "system", content: `${ANSWER_RULES}\n\n${buildProfileBlock(request.profile)}` },
+        { role: "user", content: buildQuestionMessage(request) },
+      ],
+      handlers,
+      signal,
+    );
+  }
+
+  async solve(request: SolveRequest, handlers: AnswerHandlers, signal: AbortSignal): Promise<void> {
+    const model = this.visionModel || this.model || (await firstOllamaModel(this.base, this.fetchImpl));
+    const capabilities = await ollamaCapabilities(this.base, model, this.fetchImpl);
+    // Older Ollama versions do not report capabilities; then just try.
+    if (capabilities && !capabilities.includes("vision")) {
+      throw new Error(`${model} can't read images. Pull a vision model, such as qwen2.5vl, and choose it under Settings → Screen solver.`);
+    }
+    await this.chat(
+      model,
+      [
+        { role: "system", content: SOLVE_RULES },
+        { role: "user", content: buildSolveText(request), images: [request.image.data] },
+      ],
+      handlers,
+      signal,
+    );
+  }
+
+  private async chat(model: string, messages: OllamaMessage[], handlers: AnswerHandlers, signal: AbortSignal): Promise<void> {
+    const base = this.base;
     let res: Response;
     try {
       res = await this.fetchImpl(`${base}/api/chat`, {
@@ -74,12 +130,8 @@ export class OllamaAnswers implements AnswerProvider {
         body: JSON.stringify({
           model,
           stream: true,
-          // The same system text every time, so Ollama reuses its cached prefix.
-          messages: [
-            { role: "system", content: `${ANSWER_RULES}\n\n${buildProfileBlock(request.profile)}` },
-            { role: "user", content: buildQuestionMessage(request) },
-          ],
-          // Ollama's default context is too small for a resume plus stories.
+          messages,
+          // Ollama's default context is too small for a resume plus stories, or a screenshot.
           options: { num_ctx: 16384 },
           keep_alive: "30m",
         }),
@@ -106,6 +158,27 @@ export async function listOllamaModels(baseUrl: string, fetchImpl: typeof fetch 
   if (!res.ok) throw new Error(`Ollama answered ${res.status}.`);
   const body = (await res.json()) as { models?: Array<{ name?: string }> };
   return (body.models ?? []).map((model) => model.name ?? "").filter(Boolean);
+}
+
+/** What a model can do ("completion", "vision", ...). Null when this Ollama does not say. */
+export async function ollamaCapabilities(
+  baseUrl: string,
+  model: string,
+  fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+): Promise<string[] | null> {
+  try {
+    const res = await fetchImpl(`${baseUrl.replace(/\/+$/, "")}/api/show`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model }),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { capabilities?: unknown };
+    return Array.isArray(body.capabilities) ? body.capabilities.filter((c): c is string => typeof c === "string") : null;
+  } catch {
+    return null;
+  }
 }
 
 async function firstOllamaModel(base: string, fetchImpl: typeof fetch): Promise<string> {

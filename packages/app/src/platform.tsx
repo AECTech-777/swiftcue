@@ -1,3 +1,12 @@
+import type {
+  AppCommand,
+  CapturedImage,
+  CaptureSource,
+  DesktopConfig,
+  OverlayState,
+  OverlayStatus,
+  ShortcutReport,
+} from "@swiftcue/shared";
 import { createContext, useContext, type ReactNode } from "react";
 
 /**
@@ -18,6 +27,36 @@ export interface Platform {
    * "share": the user picks a tab or screen and ticks "share audio" (browser).
    */
   systemAudio: "loopback" | "share";
+  /** Screen capture for the screen solver. */
+  screen: ScreenCapture;
+  /** The always-on-top overlay and global shortcuts. Null when the host has none (the web app). */
+  overlay: OverlayHost | null;
+}
+
+export interface ScreenCapture {
+  /**
+   * "direct": the host captures any screen or window without asking (desktop).
+   * "share": the user shares a screen, window or tab once; frames come from that share (browser).
+   */
+  mode: "direct" | "share";
+  /** Direct mode: screens and windows to choose from. */
+  listSources(): Promise<CaptureSource[]>;
+  /** One frame. sourceId null: the screen under the mouse (direct) or the current share (share). */
+  capture(sourceId: string | null): Promise<CapturedImage>;
+  /** Share mode: whether a share is open, and closing it. */
+  sharing(): boolean;
+  stopSharing(): void;
+}
+
+export interface OverlayHost {
+  /** Sends what the overlay shows. Called whenever the session changes. */
+  publish(state: OverlayState): void;
+  /** Commands from the overlay and the global shortcuts. Returns the unsubscribe function. */
+  onCommand(handler: (command: AppCommand) => void): () => void;
+  onStatus(handler: (status: OverlayStatus) => void): () => void;
+  /** Applies shortcuts, capture protection and opacity. Reports each shortcut. */
+  configure(config: DesktopConfig): Promise<ShortcutReport | null>;
+  toggle(): Promise<OverlayStatus | null>;
 }
 
 export type StoreKey = "stories" | "routine" | "settings" | "documents";
