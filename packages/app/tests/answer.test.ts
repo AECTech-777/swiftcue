@@ -26,6 +26,9 @@ class FakeProvider implements AnswerProvider {
   solve(): Promise<void> {
     return Promise.reject(new Error("not used"));
   }
+  report(): Promise<void> {
+    return Promise.reject(new Error("not used"));
+  }
 }
 
 function controller(provider: AnswerProvider | null = new FakeProvider()) {
@@ -134,7 +137,7 @@ test("errors, stop, reset, and AI turned off", async () => {
   c.reset();
   assert.equal(c.snapshot().status, "idle");
 
-  const failing: AnswerProvider = { kind: "cloud", stream: async () => Promise.reject(new Error("Server down")), solve: async () => undefined };
+  const failing: AnswerProvider = { kind: "cloud", stream: async () => Promise.reject(new Error("Server down")), solve: async () => undefined, report: async () => undefined };
   const f = controller(failing);
   f.c.ask("Why this role?");
   await flush();

@@ -2,13 +2,17 @@ import {
   ANSWER_RULES,
   buildProfileBlock,
   buildQuestionMessage,
+  buildReportMessage,
   buildSolveText,
+  REPORT_RULES,
   SOLVE_RULES,
   type AnswerEvent,
   type AnswerRequest,
   type ApiError,
+  type ReportRequest,
   type SolveRequest,
 } from "@swiftcue/shared";
+import { authHeaders } from "../account/auth";
 
 export interface AnswerHandlers {
   onDelta(text: string): void;
@@ -24,6 +28,8 @@ export interface AnswerProvider {
   stream(request: AnswerRequest, handlers: AnswerHandlers, signal: AbortSignal): Promise<void>;
   /** Solves the coding problem in a screenshot. */
   solve(request: SolveRequest, handlers: AnswerHandlers, signal: AbortSignal): Promise<void>;
+  /** Writes the after-interview debrief. */
+  report(request: ReportRequest, handlers: AnswerHandlers, signal: AbortSignal): Promise<void>;
 }
 
 /** Claude, through the SwiftCue server. The API key stays on the server. */
@@ -42,13 +48,17 @@ export class CloudAnswers implements AnswerProvider {
     return this.post("/v1/solve", request, handlers, signal);
   }
 
+  report(request: ReportRequest, handlers: AnswerHandlers, signal: AbortSignal): Promise<void> {
+    return this.post("/v1/report", request, handlers, signal);
+  }
+
   private async post(path: string, body: unknown, handlers: AnswerHandlers, signal: AbortSignal): Promise<void> {
     const base = this.serverUrl.replace(/\/+$/, "");
     let res: Response;
     try {
       res = await this.fetchImpl(`${base}${path}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify(body),
         signal,
       });
@@ -113,6 +123,19 @@ export class OllamaAnswers implements AnswerProvider {
       [
         { role: "system", content: SOLVE_RULES },
         { role: "user", content: buildSolveText(request), images: [request.image.data] },
+      ],
+      handlers,
+      signal,
+    );
+  }
+
+  async report(request: ReportRequest, handlers: AnswerHandlers, signal: AbortSignal): Promise<void> {
+    const model = this.model || (await firstOllamaModel(this.base, this.fetchImpl));
+    await this.chat(
+      model,
+      [
+        { role: "system", content: REPORT_RULES },
+        { role: "user", content: buildReportMessage(request) },
       ],
       handlers,
       signal,

@@ -8,12 +8,17 @@
 // Local mode downloads Whisper tiny.en from Hugging Face on first run.
 import { serve } from "@hono/node-server";
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp, configFromEnv } from "../../apps/server/src/app.ts";
 import { startMockAnthropic } from "../../apps/server/tests/mockAnthropic.ts";
+import { startMockStripe } from "../../apps/server/tests/mockStripe.ts";
+import Stripe from "stripe";
 import { startMockDeepgram } from "../../packages/app/tests/mockDeepgram.ts";
 import { startMockOllama } from "../../packages/app/tests/mockOllama.ts";
 import { ensureFixtures } from "./fixtures/make-fixtures.ts";
@@ -141,17 +146,23 @@ function questionOf(text: string): string {
   return /<question[^>]*>\n([\s\S]*?)\n<\/question>/.exec(text)?.[1] ?? "";
 }
 
-async function launch(seed: Seed, port: number, options: { fakeMic?: boolean } = {}): Promise<{ page: Page; proc: ChildProcess; logs: () => string }> {
+async function launch(
+  seed: Seed,
+  port: number,
+  options: { fakeMic?: boolean; keepData?: boolean; env?: Record<string, string> } = {},
+): Promise<{ page: Page; proc: ChildProcess; logs: () => string; userData: string }> {
   const userData = path.join(outDir, `userdata-${port}`);
-  fs.rmSync(userData, { recursive: true, force: true });
-  fs.mkdirSync(userData, { recursive: true });
-  fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify(seed.settings));
-  fs.writeFileSync(path.join(userData, "stories.json"), JSON.stringify([sampleStory()]));
-  if (seed.documents) fs.writeFileSync(path.join(userData, "documents.json"), JSON.stringify(seed.documents));
-  fs.writeFileSync(
-    path.join(userData, "routine.json"),
-    JSON.stringify([{ id: "about", answer: "I build billing systems that fail safely.", storyId: null }]),
-  );
+  if (!options.keepData) {
+    fs.rmSync(userData, { recursive: true, force: true });
+    fs.mkdirSync(userData, { recursive: true });
+    fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify(seed.settings));
+    fs.writeFileSync(path.join(userData, "stories.json"), JSON.stringify([sampleStory()]));
+    if (seed.documents) fs.writeFileSync(path.join(userData, "documents.json"), JSON.stringify(seed.documents));
+    fs.writeFileSync(
+      path.join(userData, "routine.json"),
+      JSON.stringify([{ id: "about", answer: "I build billing systems that fail safely.", storyId: null }]),
+    );
+  }
   // Keep the Whisper model cache between runs: Chromium keeps it under the profile's Cache Storage.
   const cache = path.join(outDir, "model-cache");
   fs.mkdirSync(cache, { recursive: true });
@@ -163,6 +174,7 @@ async function launch(seed: Seed, port: number, options: { fakeMic?: boolean } =
       // The fake device also fakes video capture, so screen-capture runs go without it.
       SWIFTCUE_FAKE_MIC: options.fakeMic === false ? "" : `${wav}%noloop`,
       ELECTRON_ENABLE_LOGGING: "1",
+      ...options.env,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -172,12 +184,38 @@ async function launch(seed: Seed, port: number, options: { fakeMic?: boolean } =
   const page = await Page.connect(port, "app://swiftcue");
   await page.send("Page.enable");
   await page.waitFor(`document.querySelector(".shell")`, 10_000);
-  return { page, proc, logs: () => log };
+  return { page, proc, logs: () => log, userData };
 }
+
+/** Types into an input the way React sees it. */
+function typeInto(page: Page, selector: string, value: string) {
+  return page.eval(`(() => {
+    const input = document.querySelector(${JSON.stringify(selector)});
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+}
+
+async function askTyped(page: Page, question: string) {
+  await typeInto(page, 'input[aria-label="Type a question"]', question);
+  await sleep(100);
+  await page.click("Show cue");
+}
+
+const goTo = (page: Page, key: string) => page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(key)}, ctrlKey: true }))`);
 
 async function quit(proc: ChildProcess) {
   proc.kill();
   await sleep(600);
+}
+
+/** Closes SwiftCue the way a person does (closing its window), so Chromium saves its state. */
+async function closeApp(page: Page, proc: ChildProcess) {
+  const exited = new Promise((resolve) => proc.once("exit", resolve));
+  await Promise.race([page.eval("window.close()").catch(() => undefined), sleep(1000)]);
+  await Promise.race([exited, sleep(8000)]);
+  proc.kill();
+  await sleep(300);
 }
 
 function sampleStory() {
@@ -400,9 +438,9 @@ async function uiScenario() {
     await page.eval(`[...document.querySelectorAll(".row")].find((r) => r.textContent.includes("Billing release")).click()`);
     await page.screenshot("8-stories-dark");
     await page.screenshot("8-stories-light", false);
-    await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "4", ctrlKey: true }))`);
+    await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "5", ctrlKey: true }))`);
     const settingsOpen = await page.waitFor(`document.querySelector('[aria-label=Settings]:not([hidden])')`, 3000);
-    record("ui: Ctrl+4 opens Settings", settingsOpen);
+    record("ui: Ctrl+5 opens Settings", settingsOpen);
     await page.screenshot("9-settings-dark");
     await page.click("Local");
     const saved = await page.waitFor(`document.querySelector('[data-testid=download-model]')`, 3000);
@@ -505,7 +543,7 @@ async function webScenario(variant: "preview-cloud" | "dev-local" = "preview-clo
     if (!dev) {
       const shareText = await page.eval<string>(`document.querySelector('[data-testid=solve-card]')?.textContent ?? ''`);
       record("web: the screen solver says a browser can't hide from sharing", /can't hide this page from screen sharing/.test(shareText));
-      await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "4", ctrlKey: true }))`);
+      await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "5", ctrlKey: true }))`);
       const note = await page.waitFor(`/Not available in a browser/.test(document.querySelector('[aria-label=Settings] [aria-label=Overlay]')?.textContent ?? '')`, 3000);
       record("web: Settings explains the overlay is part of the Windows app", note);
       await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", ctrlKey: true }))`);
@@ -600,7 +638,7 @@ async function overlayScenario() {
   const solveRequests = () => anthropic.requests.filter((r) => typeof (r.body.messages as Array<{ content: unknown }>)[0]!.content !== "string");
   try {
     // Global shortcuts are registered with Windows and reported in Settings.
-    await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "4", ctrlKey: true }))`);
+    await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "5", ctrlKey: true }))`);
     await page.waitFor(`document.querySelector('[data-testid=shortcut-state-toggleOverlay]')`, 5000);
     const states = await page.eval<string[]>(`[...document.querySelectorAll('[data-testid^=shortcut-state-]')].map((e) => e.dataset.testid.replace('shortcut-state-', '') + '=' + e.textContent)`);
     record("overlay: all five global shortcuts registered with Windows", states.length === 5 && states.every((s) => s.endsWith("=Active")), states.join(", "));
@@ -697,7 +735,7 @@ async function overlayScenario() {
     record("overlay: click-through turns on (and says how to turn it off)", through);
     await overlay.eval(`window.swiftcue.sendOverlay({ type: "clickThrough", on: false })`);
     await overlay.eval(`window.swiftcue.sendOverlay({ type: "opacity", value: 0.6 })`);
-    await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "4", ctrlKey: true }))`);
+    await page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "5", ctrlKey: true }))`);
     const synced = await page.waitFor(`document.querySelector('[aria-label=Settings] input[aria-label="Overlay opacity"]')?.value === '60'`, 3000);
     record("overlay: its opacity slider is saved to Settings", synced);
 
@@ -740,7 +778,261 @@ async function overlayScenario() {
   }
 }
 
+// ---------- History, accounts, updates, crash reports ----------
+
+const DEBRIEF = "## Summary\nYou walked through the billing release clearly.\n\n## What went well\n- You used the 2.0% to 1.3% number.\n\n## What to improve\n- Drop the opening “um”.";
+
+/** Answers, solutions and debriefs from one mock: a debrief request's system prompt is the report rules. */
+function mockReply(body: Record<string, unknown>): string {
+  if (typeof body.system === "string" && body.system.includes("interview coach")) return DEBRIEF;
+  const content = (body.messages as Array<{ content: unknown }>)[0]!.content;
+  return typeof content === "string" ? groundedAnswer(systemText(body), questionOf(content)) : SOLUTION;
+}
+
+async function historyScenario() {
+  const deepgram = await startMockDeepgram({
+    apiKey: "e2e-key",
+    script: ["Tell me about a time you disagreed with a product manager about a missed deadline. || Um, I held the release until we fixed the retry bug, and failed payments fell from 2.0% to 1.3%."],
+    afterMs: 1500,
+    wordMs: 60,
+  });
+  const anthropic = await startMockAnthropic({ wordMs: 5, answer: mockReply });
+  const server = serve({
+    fetch: createApp({
+      ...configFromEnv({}),
+      log: null,
+      crashDir: null,
+      deepgramApiKey: "e2e-key",
+      deepgramApiUrl: deepgram.apiUrl,
+      deepgramListenUrl: deepgram.listenUrl,
+      anthropicApiKey: anthropic.apiKey,
+      anthropicBaseUrl: anthropic.url,
+    }).fetch,
+    hostname: "127.0.0.1",
+    port: 8794,
+  });
+  const { page, proc } = await launch({ settings: { mode: "cloud", serverUrl: "http://127.0.0.1:8794", interviewerSource: "microphone" }, documents: [RESUME_DOC] }, 9348);
+  try {
+    await page.click("Start listening");
+    const answered = await page.waitFor(`/I held the release until we fixed the retry bug, and/.test(${transcriptText} ?? '')`, 20_000);
+    record("history: the spoken question and your spoken answer are both transcribed", answered);
+    const coach = await page.waitFor(`/1 answer/.test(document.querySelector('[data-testid=coach-line]')?.textContent ?? '')`, 5000);
+    record(
+      "coaching: live delivery line with pace from Deepgram's timestamps and the filler count",
+      coach,
+      await page.eval<string>(`document.querySelector('[data-testid=coach-line]')?.textContent ?? ''`),
+    );
+    await page.waitFor(`${answerDone}`, 15_000);
+    await page.click("Stop listening");
+    await page.waitFor(`document.querySelector('[data-testid=listen]')?.textContent.includes('Start')`, 5000);
+    await askTyped(page, "Why do you want to work here?");
+    await page.waitFor(`${answerDone} && /work here/.test(${answerText} ?? '')`, 10_000);
+    await page.click("Clear");
+
+    await goTo(page, "4");
+    const listed = await page.waitFor(`document.querySelectorAll('[data-testid=history-list] li').length === 1`, 5000);
+    record("history: Clear ends the session and it is listed", listed);
+    const stats = await page.eval<string>(`document.querySelector('[data-testid=session-stats]')?.innerText ?? ''`);
+    record("history: the report counts 2 questions and 1 spoken answer, with pace and fillers", /Questions\s*2/i.test(stats) && /Your answers\s*1/i.test(stats) && /\d+ wpm/.test(stats) && /Fillers\s*1/i.test(stats), stats.replace(/\s+/g, " "));
+    const notes = await page.eval<string>(`document.querySelector('[data-testid=coaching-notes]')?.innerText ?? ''`);
+    record("history: delivery notes name the filler", /Fillers: “um”/.test(notes), notes.split("\n")[0]);
+    const questions = await page.eval<string>(`document.querySelector('[data-testid=history-questions]')?.innerText ?? ''`);
+    record(
+      "history: each question keeps the story the cue used",
+      /disagreed with a product manager[\s\S]*Billing release/i.test(questions) && /work here[\s\S]*No story on file/i.test(questions),
+      questions.replace(/\s+/g, " ").slice(0, 160),
+    );
+
+    await page.eval(`document.querySelector('[data-testid=write-debrief]').click()`);
+    const debrief = await page.waitFor(`/What to improve/i.test(document.querySelector('[data-testid=debrief-text]')?.innerText ?? '') && document.querySelector('[data-testid=write-debrief]')`, 10_000);
+    record("history: the AI debrief streams in", debrief);
+    const sent = anthropic.requests.at(-1)!.body;
+    const message = (sent.messages as Array<{ content: string }>)[0]!.content;
+    record(
+      "history: the debrief request carries the transcript, questions with stories, and measured delivery",
+      /Candidate: Um, I held the release/.test(message) && /\(story: Billing release\)/.test(message) && /Fillers: um ×1/.test(message) && JSON.stringify(sent.output_config) === '{"effort":"medium"}',
+    );
+    await page.screenshot("17-history-dark");
+    await page.screenshot("17-history-light", false);
+
+    await page.eval(`location.reload()`);
+    await page.waitFor(`document.querySelector(".shell")`, 10_000);
+    await goTo(page, "4");
+    const kept = await page.waitFor(`/What to improve/i.test(document.querySelector('[data-testid=debrief-text]')?.innerText ?? '')`, 5000);
+    record("history: sessions and the debrief are kept after a restart", kept);
+
+    await page.click("Delete");
+    await page.click("Delete for good");
+    const gone = await page.waitFor(`document.querySelector('[data-testid=history-empty]')`, 3000);
+    record("history: delete asks twice, then removes the session", gone);
+  } finally {
+    page.close();
+    await quit(proc);
+    server.close();
+    await deepgram.close();
+    await anthropic.close();
+  }
+}
+
+async function accountScenario() {
+  const dataDir = path.join(outDir, `server-data-${Date.now()}`);
+  fs.rmSync(dataDir, { recursive: true, force: true });
+  const anthropic = await startMockAnthropic({ wordMs: 5, answer: mockReply });
+  const stripeApi = await startMockStripe();
+  const webhookSecret = "whsec_e2e";
+  const app = createApp({
+    ...configFromEnv({}),
+    log: null,
+    accountsDb: path.join(dataDir, "accounts.db"),
+    crashDir: path.join(dataDir, "crashes"),
+    anthropicApiKey: anthropic.apiKey,
+    anthropicBaseUrl: anthropic.url,
+    billing: { secretKey: "sk_test_e2e", webhookSecret, pricePro: "price_pro", priceCredits: "price_credits", publicUrl: "http://127.0.0.1:8795", api: stripeApi.api },
+  });
+  const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 8795 });
+  const seed = { settings: { mode: "cloud", serverUrl: "http://127.0.0.1:8795", interviewerSource: "system" }, documents: [RESUME_DOC] };
+  let run = await launch(seed, 9349, { fakeMic: false });
+  try {
+    let { page } = run;
+    await askTyped(page, "Why do you want to work here?");
+    const refused = await page.waitFor(`/Sign in to your SwiftCue account/.test(document.querySelector('[data-testid=answer-error]')?.textContent ?? '')`, 8000);
+    record("account: a server with accounts refuses cloud AI until you sign in, and says so", refused);
+
+    await goTo(page, "5");
+    await page.waitFor(`document.querySelector('[data-testid=account-form]')`, 5000);
+    await page.click("Create account");
+    await typeInto(page, 'input[aria-label="Email"]', "e2e@example.com");
+    await typeInto(page, 'input[aria-label="Password"]', "a long password");
+    await page.eval(`document.querySelector('[data-testid=account-submit]').click()`);
+    const signedIn = await page.waitFor(`document.querySelector('[data-testid=account-email]')?.textContent === 'e2e@example.com'`, 8000);
+    record("account: create an account in Settings", signedIn, await page.eval<string>(`document.querySelector('[data-testid=account-plan]')?.textContent ?? ''`));
+    await page.screenshot("18-account-free");
+
+    const stored = fs.readFileSync(path.join(run.userData, "account.json"), "utf8");
+    record("account: the sign-in token is stored encrypted (Windows DPAPI), not in plain text", /"encrypted"/.test(stored) && !stored.includes("e2e@example.com"));
+
+    await goTo(page, "1");
+    await page.click("Regenerate");
+    const answered = await page.waitFor(`${answerDone} && /work here/.test(${answerText} ?? '')`, 10_000);
+    record("account: signed in, the AI answer works", answered);
+    await goTo(page, "5");
+    await page.click("Refresh");
+    const used = await page.waitFor(`/AI answers\\s*1 \\/ 25/.test(document.querySelector('[data-testid=account-usage]')?.innerText ?? '')`, 5000);
+    record("account: usage counts the answer against the Free plan", used);
+
+    // Stripe confirms a Pro subscription (signed webhook, as Stripe would send it).
+    const signer = new Stripe("sk_test_e2e");
+    const user = (app.services.accounts as unknown as { db: { prepare(s: string): { get(): { id: string } } } }).db.prepare("SELECT id FROM users").get();
+    const payload = JSON.stringify({
+      id: "evt_e2e_pro",
+      object: "event",
+      type: "checkout.session.completed",
+      data: { object: { object: "checkout.session", mode: "subscription", client_reference_id: user.id, customer: "cus_e2e", subscription: "sub_e2e" } },
+    });
+    await fetch("http://127.0.0.1:8795/v1/billing/webhook", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Stripe-Signature": signer.webhooks.generateTestHeaderString({ payload, secret: webhookSecret }) },
+      body: payload,
+    });
+    await page.click("Refresh");
+    const pro = await page.waitFor(`document.querySelector('[data-testid=account-plan]')?.textContent === 'Pro' && /2,000/.test(document.querySelector('[data-testid=account-usage]')?.innerText ?? '')`, 5000);
+    record("account: after Stripe's webhook the plan shows Pro, with Pro allowances", pro);
+    await page.screenshot("19-account-pro");
+
+    // Signed in survives a restart (the encrypted token is read back).
+    await closeApp(page, run.proc);
+    run = await launch(seed, 9349, { fakeMic: false, keepData: true });
+    page = run.page;
+    await goTo(page, "5");
+    const remembered = await page.waitFor(`document.querySelector('[data-testid=account-email]')?.textContent === 'e2e@example.com'`, 8000);
+    record(
+      "account: still signed in after restarting SwiftCue",
+      remembered,
+      remembered ? "" : `${await page.eval<string>(`(document.querySelector('[aria-label=Account]')?.innerText ?? 'no account card').slice(0, 160)`)} | account.json: ${fs.existsSync(path.join(run.userData, "account.json"))}`,
+    );
+
+    // Out of answers: the app says why and what to do.
+    app.services.accounts!.setSubscription(user.id, "cus_e2e", "canceled");
+    app.services.accounts!.record(user.id, "answer", 1000);
+    await goTo(page, "1");
+    await askTyped(page, "What is your greatest strength?");
+    const limit = await page.waitFor(`/used this month's AI answers. Upgrade to Pro or buy credits/.test(document.querySelector('[data-testid=answer-error]')?.textContent ?? '')`, 8000);
+    record("account: at the plan limit, the answer card explains how to continue", limit);
+
+    // Crash reports: off by default; once on, errors reach the server.
+    const crashDir = path.join(dataDir, "crashes");
+    await page.eval(`window.dispatchEvent(new ErrorEvent("error", { message: "e2e error before consent", error: new Error("e2e error before consent") }))`);
+    await sleep(800);
+    const before = fs.existsSync(crashDir) ? fs.readdirSync(crashDir).length : 0;
+    await goTo(page, "5");
+    await page.eval(`document.querySelector('button[role=switch][aria-label="Send crash reports"]').click()`);
+    await sleep(500);
+    await page.eval(`window.dispatchEvent(new ErrorEvent("error", { message: "e2e error after consent", error: new Error("e2e error after consent") }))`);
+    let reports: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < 30 && !reports.some((r) => r.message === "e2e error after consent"); i += 1) {
+      await sleep(200);
+      reports = app.services.crashes!.list();
+    }
+    record("crash reports: nothing is sent before you turn them on", before === 0);
+    record("crash reports: once on, a JavaScript error reaches your server with version and stack", reports.some((r) => r.message === "e2e error after consent" && r.source === "renderer" && r.version === "0.5.0" && String(r.stack).includes("e2e error")));
+
+    // A native crash: Crashpad writes a minidump and uploads it to the server.
+    // A crashed page never answers, so don't wait for a reply.
+    await Promise.race([page.send("Page.crash").catch(() => undefined), sleep(1000)]);
+    let native = false;
+    for (let i = 0; i < 50 && !native; i += 1) {
+      await sleep(300);
+      native = app.services.crashes!.list().some((r) => r.kind === "native");
+    }
+    record("crash reports: a renderer crash uploads a minidump to your server", native);
+  } finally {
+    run.page.close();
+    await quit(run.proc);
+    server.close();
+    app.services.accounts?.close();
+    await stripeApi.close();
+    await anthropic.close();
+  }
+}
+
+/** A local update feed in electron-updater's "generic" format, offering version 0.5.1. */
+async function startUpdateFeed() {
+  const installer = Buffer.from("not a real installer: the e2e run never installs it");
+  const sha512 = createHash("sha512").update(installer).digest("base64");
+  const latest = `version: 0.5.1\nfiles:\n  - url: SwiftCue-Setup-0.5.1.exe\n    sha512: ${sha512}\n    size: ${installer.length}\npath: SwiftCue-Setup-0.5.1.exe\nsha512: ${sha512}\nreleaseDate: '2026-11-27T00:00:00.000Z'\n`;
+  const hits: string[] = [];
+  const feed = http.createServer((req, res) => {
+    hits.push(req.url ?? "");
+    if (req.url?.startsWith("/latest.yml")) return void res.writeHead(200, { "Content-Type": "text/yaml" }).end(latest);
+    if (req.url?.startsWith("/SwiftCue-Setup-0.5.1.exe")) return void res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": installer.length }).end(installer);
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((resolve) => feed.listen(0, "127.0.0.1", resolve));
+  return { url: `http://127.0.0.1:${(feed.address() as AddressInfo).port}`, hits, close: () => new Promise<void>((r) => feed.close(() => r())) };
+}
+
+async function updatesScenario() {
+  const feed = await startUpdateFeed();
+  const { page, proc } = await launch({ settings: { mode: "local" } }, 9350, { fakeMic: false, env: { SWIFTCUE_UPDATE_URL: feed.url } });
+  try {
+    const ready = await page.waitFor(`document.querySelector('[data-testid=update-ready]')`, 20_000);
+    record("updates: a newer version is found, downloaded and checked (sha512)", ready, feed.hits.join(" "));
+    await goTo(page, "5");
+    const text = await page.eval<string>(`document.querySelector('[data-testid=update-status]')?.textContent ?? ''`);
+    record("updates: Settings offers to restart into 0.5.1", /Version 0\.5\.1 is ready/.test(text), text);
+    await page.eval(`document.querySelector('[aria-label=About]')?.scrollIntoView({ block: "center" })`);
+    await page.screenshot("20-settings-about-update");
+  } finally {
+    page.close();
+    await quit(proc);
+    await feed.close();
+  }
+}
+
 const SCENARIOS: Record<string, () => Promise<void>> = {
+  history: historyScenario,
+  account: accountScenario,
+  updates: updatesScenario,
   overlay: overlayScenario,
   web: () => webScenario("preview-cloud"),
   webdev: () => webScenario("dev-local"),

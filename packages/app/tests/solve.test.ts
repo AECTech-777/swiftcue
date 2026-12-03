@@ -37,6 +37,9 @@ class FakeSolver implements AnswerProvider {
   stream(): Promise<void> {
     return Promise.reject(new Error("not used"));
   }
+  report(): Promise<void> {
+    return Promise.reject(new Error("not used"));
+  }
   solve(request: SolveRequest, handlers: AnswerHandlers, signal: AbortSignal): Promise<void> {
     return new Promise((resolve, reject) => this.calls.push({ request, handlers, signal, finish: resolve, fail: reject }));
   }

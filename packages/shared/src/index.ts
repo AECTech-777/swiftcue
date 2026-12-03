@@ -9,6 +9,10 @@ export interface HealthResponse {
   stt: boolean;
   /** True when the server can generate cloud AI answers. */
   ai: boolean;
+  /** True when cloud features need a signed-in account (and are metered per plan). */
+  accounts: boolean;
+  /** True when the server can take payments. */
+  billing: boolean;
 }
 
 /** POST /v1/stt/token */
@@ -23,9 +27,20 @@ export interface SttTokenResponse {
 
 export interface ApiError {
   error: string;
-  code: "not_configured" | "unauthorized" | "rate_limited" | "upstream" | "bad_request";
+  code:
+    | "not_configured"
+    | "unauthorized"
+    | "rate_limited"
+    | "upstream"
+    | "bad_request"
+    /** The plan's monthly allowance and the credits are used up. */
+    | "limit_reached"
+    | "email_taken"
+    | "invalid_credentials";
 }
 
 export * from "./answer";
 export * from "./solve";
 export * from "./overlay";
+export * from "./account";
+export * from "./report";

@@ -64,6 +64,40 @@ Where the interviewer is heard from:
 - **Call audio**: on the desktop app, everything the PC plays (Zoom, Teams, Meet), with no picker. In the browser, you pick the meeting tab and turn on "Share tab audio". Your microphone becomes a separate channel, so SwiftCue knows who said what.
 - **Microphone**: one mic hears the room, for in-person interviews or a call on speakerphone.
 
+### History and coaching
+
+- **Live coaching.** While you answer, the Delivery card flags fillers, vague words, a missing number, and pace. Pace comes from the transcriber's word timestamps (Deepgram) or the length of the speech segment (Whisper). A running line shows your pace, filler count and number of answers.
+- **History** (Ctrl+4). Each session is saved on the device as you go: the transcript, every question with the story the cue used and the AI answer, screen solutions, and your delivery. A session ends when you choose **Clear**, after 30 idle minutes, or when SwiftCue closes.
+- **Report.** Each session shows its duration, the number of questions and answers, your pace and fillers, and delivery notes. **Write the debrief** asks the AI for what went well, what to improve, questions to prepare, and a thank-you note. Copy the session as Markdown or download it.
+
+### Accounts and plans
+
+Without accounts, the server is for one person: anyone who can reach it uses your API keys. Set `ACCOUNTS_DB` to require sign-in and meter use per plan.
+
+| | Free | Pro |
+| --- | --- | --- |
+| AI answers a month | 25 | 2,000 |
+| Screen solves a month | 5 | 400 |
+| Cloud transcription a month | 30 min | 30 h |
+
+- **Credits** cover use beyond the plan: 1 per answer, 5 per solve, 1 per minute of transcription. A pack is 300 credits.
+- Prices and allowances live in [packages/shared/src/account.ts](packages/shared/src/account.ts). The prices shown are placeholders until you create the matching Stripe prices.
+- **Sign-in:** email and password. Passwords are stored as scrypt hashes, and sign-in tokens are stored only as hashes. On Windows, the app keeps its token encrypted with the system's DPAPI.
+- **Metering:**
+  - An AI request counts when its first words arrive, so a cancelled early answer is free.
+  - Audio goes straight from the app to Deepgram, so the app reports streamed seconds to the server once a minute. When the allowance and credits run out, the server answers 402 and listening stops with a clear message.
+  - A modified app could under-report transcription. Closing that gap means routing audio through the server.
+- **Payments:** Stripe Checkout for the Pro subscription and credit packs, and Stripe's customer portal to manage or cancel. Webhooks change the plan; each event is applied once. The app opens payment pages in the browser and never sees card details.
+
+### Crash reports
+
+Off by default. With **Settings → About → Send crash reports** on:
+- Native crashes (minidumps from Electron's crash reporter) go to `POST /v1/crash` on your SwiftCue server.
+- JavaScript errors from the app and the main process go to `POST /v1/errors`.
+- They are saved in `CRASH_DIR` and never sent to a third party.
+
+A report holds the error, the version and the platform. It never includes your transcript, stories, documents or answers.
+
 ## Layout
 
 | Path | What it is |
@@ -73,7 +107,7 @@ Where the interviewer is heard from:
 | `packages/shared` | API types, prompts, and the overlay and shortcut protocol, shared by the server and clients |
 | `apps/desktop` | The Electron app for Windows |
 | `apps/web` | The browser app (Chromium browsers) |
-| `apps/server` | Issues short-lived Deepgram tokens, and streams Claude answers and screen solutions. API keys stay here. |
+| `apps/server` | Deepgram tokens, Claude answers, solutions and debriefs, accounts and plans, Stripe billing, crash reports. API keys stay here. |
 
 ## Run
 
@@ -91,8 +125,13 @@ The server reads these settings:
 | `DEEPGRAM_API_KEY` | none | Turns on cloud transcription. The key never leaves the server. |
 | `ANTHROPIC_API_KEY` | none | Turns on cloud AI answers. The key never leaves the server. |
 | `ANSWER_RATE_LIMIT_PER_MINUTE` | `60` | AI answers and screen solves per client per minute |
-| `HOST` / `PORT` | `127.0.0.1` / `8787` | It refuses to listen beyond localhost without `SWIFTCUE_CLIENT_KEY`. |
-| `SWIFTCUE_CLIENT_KEY` | none | Makes clients send `Authorization: Bearer <key>`. |
+| `HOST` / `PORT` | `127.0.0.1` / `8787` | It refuses to listen beyond localhost without `ACCOUNTS_DB` or `SWIFTCUE_CLIENT_KEY`. |
+| `SWIFTCUE_CLIENT_KEY` | none | Without accounts: makes clients send `Authorization: Bearer <key>`. |
+| `ACCOUNTS_DB` | none | SQLite file, e.g. `data/swiftcue.db`. Turns on sign-in and plans. |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | none | Turn on payments (with accounts). Use test-mode keys (`sk_test_…`) until launch. |
+| `STRIPE_PRICE_PRO`, `STRIPE_PRICE_CREDITS` | none | Stripe price ids: the monthly Pro subscription, and the one-time credit pack. |
+| `PUBLIC_URL` | `http://localhost:8787` | Where Stripe sends people back to. Point the Stripe webhook at `PUBLIC_URL/v1/billing/webhook`. |
+| `CRASH_DIR` | `data/crashes` | Where crash reports are saved; `off` turns the endpoints off. |
 | `ALLOWED_ORIGINS` | `app://swiftcue,http://localhost:5184,http://localhost:5185` | CORS |
 
 Set `SWIFTCUE_DEV_PORT` if port 5184 is in use.
@@ -103,8 +142,14 @@ The desktop app keeps stories in `%APPDATA%\SwiftCue`. The web app keeps them in
 
 ```bash
 npm run build      # apps/desktop/out and apps/web/dist
-npm run exe        # apps/desktop/release/SwiftCue.exe (portable)
+npm run exe        # apps/desktop/release/SwiftCue-<version>-portable.exe
+npm run dist       # also the installer: SwiftCue-Setup-<version>.exe, plus latest.yml for updates
 ```
+
+- **Installer:** NSIS, per user, with a choice of folder, and Start menu and desktop shortcuts. Uninstalling keeps your stories.
+- **Updates:** the installed app checks GitHub Releases at start-up and every six hours, downloads in the background, and offers **Restart to install**. The portable build can't replace itself and says so. To publish, bump the version in `apps/desktop/package.json`, then run `npm run release -w @swiftcue/desktop` with `GH_TOKEN` set.
+- **Code signing:** builds are unsigned until a certificate is set. Then set `CSC_LINK` (the .pfx file, or its base64) and `CSC_KEY_PASSWORD` before building; never commit them. Unsigned builds make Windows SmartScreen warn on first run.
+- **Icon:** [apps/desktop/build/icon.svg](apps/desktop/build/icon.svg). Run `npx electron scripts/make-icon.cjs` in `apps/desktop` after changing it.
 
 ## Check
 
@@ -120,6 +165,10 @@ npm run e2e        # builds, then drives the real app with spoken audio
 - local mode, with real Whisper (downloads tiny.en on first run) and a mock of Ollama
 - uploading a real PDF and Word file
 - the overlay window, a real screen capture solved through the server, a dragged region, and the global shortcut pressed through Windows
+- a session saved to History, with live coaching from a spoken answer and an AI debrief
+- accounts: sign-up in Settings, an encrypted token that survives a restart, usage, a Stripe webhook upgrading to Pro, and the plan limit
+- crash reports: nothing before consent, then a JavaScript error and a real renderer crash reaching the server
+- updates: a newer version found, downloaded and verified from a local feed
 - system-audio loopback
 - the web app, built and on the dev server
 

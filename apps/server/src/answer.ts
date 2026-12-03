@@ -23,7 +23,13 @@ const FALLBACK_MODELS = new Set(["claude-opus-5-5", "claude-sonnet-5-5"]);
  *   only the question changes between requests.
  * - Refusals fall back server-side to Anthropic's recommended model where supported.
  */
-export function streamAnswer(c: Context, client: Anthropic, request: AnswerRequest, log: ((line: string) => void) | null = null) {
+export function streamAnswer(
+  c: Context,
+  client: Anthropic,
+  request: AnswerRequest,
+  log: ((line: string) => void) | null = null,
+  onText: (() => void) | null = null,
+) {
   return streamMessages(
     c,
     client,
@@ -40,6 +46,7 @@ export function streamAnswer(c: Context, client: Anthropic, request: AnswerReque
     },
     "answer",
     log,
+    onText,
   );
 }
 
@@ -50,8 +57,19 @@ export function fallbackFor(model: string) {
   return FALLBACK_MODELS.has(model) ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {};
 }
 
-/** Runs one streaming Messages request and relays it to the app as AnswerEvents. */
-export function streamMessages(c: Context, client: Anthropic, params: StreamParams, label: string, log: ((line: string) => void) | null) {
+/**
+ * Runs one streaming Messages request and relays it to the app as AnswerEvents.
+ * onText runs once, when the first text arrives: that is when a request counts toward the plan,
+ * so an answer cancelled before it said anything costs the user nothing.
+ */
+export function streamMessages(
+  c: Context,
+  client: Anthropic,
+  params: StreamParams,
+  label: string,
+  log: ((line: string) => void) | null,
+  onText: (() => void) | null = null,
+) {
   const started = performance.now();
   return streamSSE(c, async (sse) => {
     const send = (event: AnswerEvent) => sse.writeSSE({ data: JSON.stringify(event) });
@@ -68,7 +86,10 @@ export function streamMessages(c: Context, client: Anthropic, params: StreamPara
           thinking = true;
           await send({ type: "thinking" });
         } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-          if (ttftMs === null) ttftMs = Math.round(performance.now() - started);
+          if (ttftMs === null) {
+            ttftMs = Math.round(performance.now() - started);
+            onText?.();
+          }
           await send({ type: "delta", text: event.delta.text });
         }
       }

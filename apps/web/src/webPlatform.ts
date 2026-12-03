@@ -1,5 +1,8 @@
 import { localStorageStore, shareScreenCapture, type Platform } from "@swiftcue/app";
 
+/** Set at build time from apps/web/package.json (vite.config.ts). */
+declare const __SWIFTCUE_VERSION__: string;
+
 /**
  * The browser host. Stories stay in this browser's storage.
  * System audio comes from a tab the user shares (with "Share tab audio" on).
@@ -14,5 +17,7 @@ export function webPlatform(): Platform {
     systemAudio: "share",
     screen: shareScreenCapture(),
     overlay: null,
+    version: __SWIFTCUE_VERSION__,
+    updates: null,
   };
 }

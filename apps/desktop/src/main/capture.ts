@@ -35,7 +35,7 @@ export async function captureSource(sourceId: string | null): Promise<CapturedIm
       const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
       source = sources.find((s) => s.display_id === String(display.id)) ?? sources[0];
     }
-    if (!source) throw new Error("No screen is available to capture.");
+    if (!source) throw new Error("No screen is available to capture. The screen may be locked, or a remote desktop session disconnected.");
     return source.thumbnail.isEmpty() ? { streamId: source.id } : toImage(source.thumbnail);
   }
 

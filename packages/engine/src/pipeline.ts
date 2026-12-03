@@ -111,8 +111,12 @@ export class LocalPipeline {
     return this.snapshot();
   }
 
-  pushFinal(speaker: Speaker, text: string, atMs = 0): Snapshot {
-    if (speaker === "candidate") return this.noteCandidate(text, atMs, true);
+  /**
+   * A settled utterance. speechMs: how long it took to say, from the transcriber's timestamps.
+   * Without it, pace is estimated from when the first partial words arrived.
+   */
+  pushFinal(speaker: Speaker, text: string, atMs = 0, speechMs: number | null = null): Snapshot {
+    if (speaker === "candidate") return this.noteCandidate(text, atMs, true, speechMs);
     this.partial = text;
     if (this.state === "ready" && isFollowUp(text) && (this.lockedRoutineId || this.lockedStoryId)) {
       if (this.lockedRoutineId) return this.applyRoutine(this.lockedRoutineId, text, false, true);
@@ -200,9 +204,9 @@ export class LocalPipeline {
     return this.snapshot();
   }
 
-  private noteCandidate(text: string, atMs: number, final: boolean): Snapshot {
+  private noteCandidate(text: string, atMs: number, final: boolean, speechMs: number | null = null): Snapshot {
     if (this.candidateStartedAt === null) this.candidateStartedAt = atMs;
-    const duration = final ? Math.max(0, atMs - this.candidateStartedAt) : null;
+    const duration = final ? (speechMs ?? Math.max(0, atMs - this.candidateStartedAt)) : null;
     if (final) this.candidateStartedAt = null;
     this.speech = reflect(text, this.cue, duration);
     if (this.state === "idle") this.state = "listening";

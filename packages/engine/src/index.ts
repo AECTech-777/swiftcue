@@ -5,6 +5,7 @@ export { confidentLead, retrieve } from "./retriever";
 export { matchRoutine, mergeRoutine, missingRoutine, routineBlock, routineCatalog } from "./routine";
 export { confirmBlock } from "./storyRules";
 export { reflect } from "./speechReflection";
+export { summarizeCoaching, type AnswerDelivery, type CoachingSummary } from "./coaching";
 export { contentTokens, firstSentence, tokenize } from "./text";
 export type {
   Cue,

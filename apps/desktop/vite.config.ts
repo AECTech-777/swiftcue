@@ -1,6 +1,7 @@
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
+import { readFileSync } from "node:fs";
 
 const here = (relative: string) => fileURLToPath(new URL(relative, import.meta.url));
 
@@ -29,7 +30,10 @@ function contentSecurityPolicy(): Plugin {
 }
 
 // Renderer only. Main and preload are bundled by esbuild (scripts/esbuild.mjs).
+const version = (JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string }).version;
+
 export default defineConfig({
+  define: { __SWIFTCUE_VERSION__: JSON.stringify(version) },
   root: here("./renderer"),
   base: "./",
   plugins: [react(), contentSecurityPolicy()],

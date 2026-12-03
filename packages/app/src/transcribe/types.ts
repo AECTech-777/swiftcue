@@ -5,6 +5,8 @@ export interface TranscriptEvent {
   text: string;
   /** False while the words may still change; true once the utterance is settled. */
   final: boolean;
+  /** Final only: how long the words took to say, in milliseconds, when the transcriber knows. */
+  speechMs?: number;
 }
 
 export type TranscriberStatus =

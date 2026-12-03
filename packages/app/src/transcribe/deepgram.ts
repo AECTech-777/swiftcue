@@ -1,4 +1,5 @@
 import type { ApiError, SttTokenResponse } from "@swiftcue/shared";
+import { authHeaders } from "../account/auth";
 import { toInt16, type Channel } from "../audio/channel";
 import type { Transcriber, TranscriberHandlers } from "./types";
 
@@ -21,6 +22,9 @@ interface DeepgramResults {
   type: "Results";
   is_final?: boolean;
   speech_final?: boolean;
+  /** Seconds from the start of the stream. */
+  start?: number;
+  duration?: number;
   channel?: { alternatives?: Array<{ transcript?: string }> };
 }
 
@@ -30,8 +34,11 @@ interface DeepgramResults {
  */
 export class UtteranceAssembler {
   private settled: string[] = [];
+  /** Stream time (seconds) the utterance's first settled words started and its last ones ended. */
+  private from: number | null = null;
+  private to: number | null = null;
 
-  handle(message: unknown): { text: string; final: boolean } | null {
+  handle(message: unknown): { text: string; final: boolean; speechMs?: number } | null {
     if (!message || typeof message !== "object") return null;
     const type = (message as { type?: unknown }).type;
     if (type === "UtteranceEnd") return this.flush();
@@ -39,7 +46,13 @@ export class UtteranceAssembler {
     const results = message as DeepgramResults;
     const words = (results.channel?.alternatives?.[0]?.transcript ?? "").trim();
     if (results.is_final) {
-      if (words) this.settled.push(words);
+      if (words) {
+        this.settled.push(words);
+        if (typeof results.start === "number" && typeof results.duration === "number") {
+          this.from ??= results.start;
+          this.to = results.start + results.duration;
+        }
+      }
       if (results.speech_final) return this.flush();
       const soFar = this.settled.join(" ");
       return soFar ? { text: soFar, final: false } : null;
@@ -49,10 +62,14 @@ export class UtteranceAssembler {
   }
 
   /** Ends the current utterance, if there is one. */
-  flush(): { text: string; final: true } | null {
+  flush(): { text: string; final: true; speechMs?: number } | null {
     const text = this.settled.join(" ").trim();
+    const speechMs = this.from !== null && this.to !== null ? Math.round((this.to - this.from) * 1000) : undefined;
     this.settled = [];
-    return text ? { text, final: true } : null;
+    this.from = null;
+    this.to = null;
+    if (!text) return null;
+    return speechMs === undefined ? { text, final: true } : { text, final: true, speechMs };
   }
 }
 
@@ -72,6 +89,8 @@ export interface DeepgramOptions {
 const MAX_QUEUED_FRAMES = 50; // 5 s of audio while connecting
 const KEEPALIVE_MS = 4_000;
 const MAX_RECONNECTS = 3;
+/** Streamed seconds are reported to the server this often, for plans that meter transcription. */
+const USAGE_REPORT_MS = 60_000;
 
 /** Cloud speech-to-text. One socket per channel, authenticated with a short-lived token from our server. */
 export class DeepgramTranscriber implements Transcriber {
@@ -82,6 +101,9 @@ export class DeepgramTranscriber implements Transcriber {
   private early = new Map<Channel, ArrayBuffer[]>();
   private handlers: TranscriberHandlers | null = null;
   private keepAlive: ReturnType<typeof setInterval> | null = null;
+  private usageTimer: ReturnType<typeof setInterval> | null = null;
+  /** Audio sent since the last usage report, in samples (16 kHz), across all channels. */
+  private unreported = 0;
   private stopping = false;
 
   constructor(private readonly options: DeepgramOptions) {
@@ -101,6 +123,7 @@ export class DeepgramTranscriber implements Transcriber {
         if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: "KeepAlive" }));
       }
     }, KEEPALIVE_MS);
+    this.usageTimer = setInterval(() => void this.reportUsage(), USAGE_REPORT_MS);
     handlers.onStatus({ kind: "ready" });
   }
 
@@ -117,6 +140,7 @@ export class DeepgramTranscriber implements Transcriber {
     }
     if (connection.socket.readyState === connection.socket.OPEN) {
       connection.socket.send(pcm);
+      this.unreported += samples.length;
     } else {
       connection.queue.push(pcm);
       if (connection.queue.length > MAX_QUEUED_FRAMES) connection.queue.shift();
@@ -124,9 +148,13 @@ export class DeepgramTranscriber implements Transcriber {
   }
 
   async stop(): Promise<void> {
+    const wasStopping = this.stopping;
     this.stopping = true;
     if (this.keepAlive) clearInterval(this.keepAlive);
     this.keepAlive = null;
+    if (this.usageTimer) clearInterval(this.usageTimer);
+    this.usageTimer = null;
+    if (!wasStopping) void this.reportUsage();
     const closing = [...this.connections.values()].map(
       ({ socket }) =>
         new Promise<void>((resolve) => {
@@ -160,7 +188,7 @@ export class DeepgramTranscriber implements Transcriber {
     const base = this.options.serverUrl.replace(/\/+$/, "");
     let res: Response;
     try {
-      res = await this.fetchImpl(`${base}/v1/stt/token`, { method: "POST" });
+      res = await this.fetchImpl(`${base}/v1/stt/token`, { method: "POST", headers: authHeaders() });
     } catch {
       throw new Error(`The SwiftCue server at ${base} could not be reached. Start it, or switch to Local mode.`);
     }
@@ -169,6 +197,30 @@ export class DeepgramTranscriber implements Transcriber {
       throw new Error(body?.error ?? `The SwiftCue server answered ${res.status}.`);
     }
     return (await res.json()) as SttTokenResponse;
+  }
+
+  /**
+   * Tells the server how many seconds were streamed since the last report.
+   * When the plan's transcription is used up, the server answers 402 and listening stops.
+   */
+  private async reportUsage(): Promise<void> {
+    const seconds = Math.round(this.unreported / 16000);
+    if (seconds <= 0) return;
+    this.unreported -= seconds * 16000;
+    const base = this.options.serverUrl.replace(/\/+$/, "");
+    try {
+      const res = await this.fetchImpl(`${base}/v1/stt/usage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify({ seconds }),
+      });
+      if (res.status === 402 && !this.stopping) {
+        const body = (await res.json().catch(() => null)) as ApiError | null;
+        this.handlers?.onStatus({ kind: "error", message: body?.error ?? "This month's cloud transcription is used up." });
+      }
+    } catch {
+      // A missed report is not worth interrupting the interview for.
+    }
   }
 
   private open(channel: Channel, token: SttTokenResponse, attempts: number): Promise<void> {

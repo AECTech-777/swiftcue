@@ -1,9 +1,23 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { CLOUD_MODELS, DEFAULT_CLOUD_MODEL, type ApiError, type HealthResponse, type ModelsResponse, type SttTokenResponse } from "@swiftcue/shared";
+import {
+  CLOUD_MODELS,
+  DEFAULT_CLOUD_MODEL,
+  type ApiError,
+  type AuthResponse,
+  type HealthResponse,
+  type ModelsResponse,
+  type SttTokenResponse,
+  type SttUsageResponse,
+  type UsageKind,
+} from "@swiftcue/shared";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
+import { AccountError, Accounts, type User } from "./accounts";
 import { parseAnswerRequest, streamAnswer } from "./answer";
+import { Billing, billingPage, type BillingConfig } from "./billing";
+import { CrashStore, parseErrorReport } from "./crash";
+import { parseReportRequest, streamReport } from "./report";
 import { parseSolveRequest, streamSolve } from "./solve";
 
 export interface ServerConfig {
@@ -15,20 +29,32 @@ export interface ServerConfig {
   anthropicApiKey: string | null;
   /** Overridable for tests; null uses the SDK default. */
   anthropicBaseUrl: string | null;
-  /** When set, clients must send `Authorization: Bearer <key>`. */
+  /** Without accounts: when set, clients must send `Authorization: Bearer <key>`. */
   clientKey: string | null;
   allowedOrigins: string[];
   /** Speech token requests allowed per client IP per minute. */
   rateLimitPerMinute: number;
-  /** AI answers and screen solves allowed per client IP per minute. */
+  /** AI answers, screen solves and reports allowed per client IP per minute. */
   answerRateLimitPerMinute: number;
   tokenTtlSeconds: number;
   fetch: typeof fetch;
   /** One line per answer (model, first-word time, token and cache usage). Null for silence. */
   log?: ((line: string) => void) | null;
+  /**
+   * SQLite file for accounts. When set, cloud features need a signed-in user and are
+   * metered per plan. ":memory:" for tests. Null: no accounts (a single-user or dev server).
+   */
+  accountsDb?: string | null;
+  /** Stripe payments. Needs accounts. */
+  billing?: BillingConfig | null;
+  /** Folder for crash reports. Null turns the crash endpoints off. */
+  crashDir?: string | null;
+  /** Clock, for tests. */
+  now?: () => number;
 }
 
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const stripeReady = env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET && env.STRIPE_PRICE_PRO && env.STRIPE_PRICE_CREDITS;
   return {
     deepgramApiKey: env.DEEPGRAM_API_KEY || null,
     deepgramApiUrl: env.DEEPGRAM_API_URL || "https://api.deepgram.com",
@@ -45,13 +71,30 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     tokenTtlSeconds: 30,
     fetch: globalThis.fetch,
     log: (line) => console.log(`${new Date().toISOString()} ${line}`),
+    accountsDb: env.ACCOUNTS_DB || null,
+    billing:
+      env.ACCOUNTS_DB && stripeReady
+        ? {
+            secretKey: env.STRIPE_SECRET_KEY!,
+            webhookSecret: env.STRIPE_WEBHOOK_SECRET!,
+            pricePro: env.STRIPE_PRICE_PRO!,
+            priceCredits: env.STRIPE_PRICE_CREDITS!,
+            publicUrl: env.PUBLIC_URL || `http://localhost:${env.PORT || 8787}`,
+          }
+        : null,
+    crashDir: env.CRASH_DIR === "off" ? null : env.CRASH_DIR || "data/crashes",
   };
 }
 
-export function createApp(config: ServerConfig, version = "0.4.0") {
+/** Longest a single usage report may claim: a little over the app's one-minute interval. */
+const MAX_STT_REPORT_SECONDS = 75;
+
+export function createApp(config: ServerConfig, version = "0.5.0") {
   const app = new Hono();
   const tokenLimiter = limiter(config.rateLimitPerMinute);
   const answerLimiter = limiter(config.answerRateLimitPerMinute);
+  const authLimiter = limiter(10);
+  const crashLimiter = limiter(10);
   const anthropic = config.anthropicApiKey
     ? new Anthropic({
         apiKey: config.anthropicApiKey,
@@ -61,6 +104,10 @@ export function createApp(config: ServerConfig, version = "0.4.0") {
         timeout: 60_000,
       })
     : null;
+  const accounts = config.accountsDb ? new Accounts(config.accountsDb, config.now) : null;
+  const billing = accounts && config.billing ? new Billing(config.billing, accounts) : null;
+  const crashes = config.crashDir ? new CrashStore(config.crashDir) : null;
+  const log = config.log ?? null;
 
   app.use(
     "*",
@@ -72,10 +119,37 @@ export function createApp(config: ServerConfig, version = "0.4.0") {
     }),
   );
 
-  const authorized = (c: Context) => !config.clientKey || c.req.header("Authorization") === `Bearer ${config.clientKey}`;
+  const bearer = (c: Context) => /^Bearer (.+)$/.exec(c.req.header("Authorization") ?? "")?.[1] ?? "";
+
+  /**
+   * Who is calling. With accounts: the signed-in user, or a 401 response.
+   * Without: null (anyone allowed, or anyone with the client key), or a 401 response.
+   */
+  function caller(c: Context): { user: User | null } | Response {
+    if (accounts) {
+      const user = accounts.userForToken(bearer(c));
+      return user ? { user } : fail(c, 401, "unauthorized", "Sign in to your SwiftCue account to use cloud features.");
+    }
+    if (config.clientKey && bearer(c) !== config.clientKey) return fail(c, 401, "unauthorized", "This server needs a client key.");
+    return { user: null };
+  }
+
+  function limitReached(c: Context, kind: UsageKind) {
+    const what = kind === "answer" ? "AI answers" : kind === "solve" ? "screen solves" : "cloud transcription";
+    return fail(c, 402, "limit_reached", `You've used this month's ${what}. Upgrade to Pro or buy credits in Settings, or switch to Local mode.`);
+  }
+
+  // ---------- Status ----------
 
   app.get("/health", (c) => {
-    const body: HealthResponse = { ok: true, version, stt: config.deepgramApiKey !== null, ai: anthropic !== null };
+    const body: HealthResponse = {
+      ok: true,
+      version,
+      stt: config.deepgramApiKey !== null,
+      ai: anthropic !== null,
+      accounts: accounts !== null,
+      billing: billing !== null,
+    };
     return c.json(body);
   });
 
@@ -84,10 +158,92 @@ export function createApp(config: ServerConfig, version = "0.4.0") {
     return c.json(body);
   });
 
+  // ---------- Accounts ----------
+
+  async function authRoute(c: Context, action: "signUp" | "signIn") {
+    if (!accounts) return fail(c, 503, "not_configured", "This server has no accounts. Cloud features work without signing in.");
+    if (!authLimiter(clientIp(c))) return fail(c, 429, "rate_limited", "Too many attempts. Wait a minute and try again.");
+    const body = (await c.req.json().catch(() => null)) as { email?: unknown; password?: unknown } | null;
+    try {
+      const { token, user } = await accounts[action](String(body?.email ?? ""), String(body?.password ?? ""));
+      const response: AuthResponse = { token, account: accounts.info(user, billing !== null) };
+      c.header("Cache-Control", "no-store");
+      return c.json(response);
+    } catch (error) {
+      if (error instanceof AccountError) {
+        const status = error.code === "email_taken" ? 409 : error.code === "invalid_credentials" ? 401 : 400;
+        return fail(c, status, error.code, error.message);
+      }
+      throw error;
+    }
+  }
+
+  app.post("/v1/auth/signup", bodyLimit({ maxSize: 4096 }), (c) => authRoute(c, "signUp"));
+  app.post("/v1/auth/login", bodyLimit({ maxSize: 4096 }), (c) => authRoute(c, "signIn"));
+
+  app.post("/v1/auth/logout", (c) => {
+    accounts?.signOut(bearer(c));
+    return c.json({ ok: true });
+  });
+
+  app.get("/v1/account", (c) => {
+    if (!accounts) return fail(c, 503, "not_configured", "This server has no accounts.");
+    const who = caller(c);
+    if (who instanceof Response) return who;
+    c.header("Cache-Control", "no-store");
+    return c.json(accounts.info(who.user!, billing !== null));
+  });
+
+  // ---------- Billing ----------
+
+  app.post("/v1/billing/checkout", async (c) => {
+    if (!billing) return fail(c, 503, "not_configured", "This server does not take payments yet.");
+    const who = caller(c);
+    if (who instanceof Response) return who;
+    const body = (await c.req.json().catch(() => null)) as { product?: unknown } | null;
+    if (body?.product !== "pro" && body?.product !== "credits") return fail(c, 400, "bad_request", "Unknown product.");
+    if (body.product === "pro" && who.user!.plan === "pro") return fail(c, 400, "bad_request", "You are already on Pro. Manage it from Settings.");
+    try {
+      return c.json({ url: await billing.checkout(who.user!, body.product) });
+    } catch (error) {
+      log?.(`checkout failed: ${error instanceof Error ? error.message : String(error)}`);
+      return fail(c, 502, "upstream", "The payment page could not be opened. Try again in a moment.");
+    }
+  });
+
+  app.post("/v1/billing/portal", async (c) => {
+    if (!billing) return fail(c, 503, "not_configured", "This server does not take payments yet.");
+    const who = caller(c);
+    if (who instanceof Response) return who;
+    try {
+      return c.json({ url: await billing.portal(who.user!) });
+    } catch (error) {
+      return fail(c, 400, "bad_request", error instanceof Error ? error.message : "The billing page could not be opened.");
+    }
+  });
+
+  app.post("/v1/billing/webhook", bodyLimit({ maxSize: 512 * 1024 }), async (c) => {
+    if (!billing) return c.text("not configured", 503);
+    try {
+      const result = billing.handleWebhook(await c.req.text(), c.req.header("stripe-signature") ?? "");
+      if (result.applied) log?.(`billing ${result.type} applied`);
+      return c.json({ received: true });
+    } catch {
+      return c.text("bad signature", 400);
+    }
+  });
+
+  app.get("/billing/done", (c) => c.html(billingPage(true)));
+  app.get("/billing/cancelled", (c) => c.html(billingPage(false)));
+
+  // ---------- Speech-to-text ----------
+
   app.post("/v1/stt/token", async (c) => {
-    if (!authorized(c)) return fail(c, 401, "unauthorized", "This server needs a client key.");
+    const who = caller(c);
+    if (who instanceof Response) return who;
     if (!tokenLimiter(clientIp(c))) return fail(c, 429, "rate_limited", "Too many token requests. Wait a minute and try again.");
     if (!config.deepgramApiKey) return fail(c, 503, "not_configured", "Cloud transcription is not configured on this server.");
+    if (who.user && accounts && !accounts.canUse(who.user, "sttSeconds", 1)) return limitReached(c, "sttSeconds");
     let upstream: Response;
     try {
       upstream = await config.fetch(`${config.deepgramApiUrl}/v1/auth/grant`, {
@@ -114,33 +270,83 @@ export function createApp(config: ServerConfig, version = "0.4.0") {
     return c.json(body);
   });
 
-  app.post(
-    "/v1/answer",
-    bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => fail(c, 400, "bad_request", "The request is too large.") }),
-    async (c) => {
-      if (!authorized(c)) return fail(c, 401, "unauthorized", "This server needs a client key.");
-      if (!answerLimiter(clientIp(c))) return fail(c, 429, "rate_limited", "Too many answers. Wait a minute and try again.");
-      if (!anthropic) return fail(c, 503, "not_configured", "Cloud AI answers are not configured on this server.");
-      const request = parseAnswerRequest(await c.req.json().catch(() => null));
-      if (typeof request === "string") return fail(c, 400, "bad_request", request);
-      return streamAnswer(c, anthropic, request, config.log ?? null);
-    },
-  );
+  /**
+   * The app reports how long it streamed, about once a minute while listening.
+   * Audio goes straight from the app to Deepgram, so this is how transcription is metered.
+   */
+  app.post("/v1/stt/usage", async (c) => {
+    const who = caller(c);
+    if (who instanceof Response) return who;
+    if (!who.user || !accounts) return c.json({ remainingSeconds: Number.MAX_SAFE_INTEGER } satisfies SttUsageResponse);
+    const body = (await c.req.json().catch(() => null)) as { seconds?: unknown } | null;
+    const seconds = Math.min(MAX_STT_REPORT_SECONDS, Math.max(0, Math.round(Number(body?.seconds) || 0)));
+    accounts.record(who.user.id, "sttSeconds", seconds);
+    const remainingSeconds = accounts.remaining(accounts.user(who.user.id)!, "sttSeconds");
+    if (remainingSeconds <= 0) return limitReached(c, "sttSeconds");
+    return c.json({ remainingSeconds } satisfies SttUsageResponse);
+  });
 
-  app.post(
-    "/v1/solve",
-    bodyLimit({ maxSize: 8 * 1024 * 1024, onError: (c) => fail(c, 400, "bad_request", "The screenshot is too large.") }),
-    async (c) => {
-      if (!authorized(c)) return fail(c, 401, "unauthorized", "This server needs a client key.");
-      if (!answerLimiter(clientIp(c))) return fail(c, 429, "rate_limited", "Too many requests. Wait a minute and try again.");
-      if (!anthropic) return fail(c, 503, "not_configured", "Cloud AI is not configured on this server.");
-      const request = parseSolveRequest(await c.req.json().catch(() => null));
-      if (typeof request === "string") return fail(c, 400, "bad_request", request);
-      return streamSolve(c, anthropic, request, config.log ?? null);
-    },
-  );
+  // ---------- AI: answers, screen solves, reports ----------
 
-  return app;
+  /** Shared checks for the AI routes. Returns the request and a usage callback, or a response. */
+  async function aiRoute<T>(c: Context, kind: UsageKind, parse: (raw: unknown) => T | string) {
+    const who = caller(c);
+    if (who instanceof Response) return who;
+    if (!answerLimiter(clientIp(c))) return fail(c, 429, "rate_limited", "Too many requests. Wait a minute and try again.");
+    if (!anthropic) return fail(c, 503, "not_configured", "Cloud AI is not configured on this server.");
+    const request = parse(await c.req.json().catch(() => null));
+    if (typeof request === "string") return fail(c, 400, "bad_request", request);
+    const user = who.user;
+    if (user && accounts && !accounts.canUse(user, kind, 1)) return limitReached(c, kind);
+    // Counted when the first words arrive, not when the request starts.
+    const onText = user && accounts ? () => void accounts.record(user.id, kind, 1) : null;
+    return { client: anthropic, request, onText };
+  }
+
+  app.post("/v1/answer", bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => fail(c, 400, "bad_request", "The request is too large.") }), async (c) => {
+    const route = await aiRoute(c, "answer", parseAnswerRequest);
+    if (route instanceof Response) return route;
+    return streamAnswer(c, route.client, route.request, log, route.onText);
+  });
+
+  app.post("/v1/solve", bodyLimit({ maxSize: 8 * 1024 * 1024, onError: (c) => fail(c, 400, "bad_request", "The screenshot is too large.") }), async (c) => {
+    const route = await aiRoute(c, "solve", parseSolveRequest);
+    if (route instanceof Response) return route;
+    return streamSolve(c, route.client, route.request, log, route.onText);
+  });
+
+  app.post("/v1/report", bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => fail(c, 400, "bad_request", "The session is too large.") }), async (c) => {
+    const route = await aiRoute(c, "answer", parseReportRequest);
+    if (route instanceof Response) return route;
+    return streamReport(c, route.client, route.request, log, route.onText);
+  });
+
+  // ---------- Crash reports (only from users who turned them on) ----------
+
+  app.post("/v1/crash", bodyLimit({ maxSize: 16 * 1024 * 1024 }), async (c) => {
+    if (!crashes) return c.text("off", 404);
+    if (!crashLimiter(clientIp(c))) return c.text("slow down", 429);
+    try {
+      const id = await crashes.saveMinidump(c.req.raw);
+      log?.(`crash report ${id}`);
+      // Electron's crash reporter expects the report id as plain text.
+      return c.text(id);
+    } catch {
+      return c.text("bad report", 400);
+    }
+  });
+
+  app.post("/v1/errors", bodyLimit({ maxSize: 64 * 1024 }), async (c) => {
+    if (!crashes) return c.json({ ok: false }, 404);
+    if (!crashLimiter(clientIp(c))) return fail(c, 429, "rate_limited", "Too many reports.");
+    const report = parseErrorReport(await c.req.json().catch(() => null));
+    if (!report) return fail(c, 400, "bad_request", "Not an error report.");
+    const id = crashes.saveError(report);
+    log?.(`error report ${id}: ${report.message.slice(0, 120)}`);
+    return c.json({ ok: true, id });
+  });
+
+  return Object.assign(app, { services: { accounts, billing, crashes } });
 }
 
 function limiter(perMinute: number) {
@@ -162,7 +368,7 @@ function clientIp(c: Context): string {
   return incoming?.socket?.remoteAddress ?? "unknown";
 }
 
-function fail(c: Context, status: 400 | 401 | 429 | 502 | 503, code: ApiError["code"], error: string) {
+function fail(c: Context, status: 400 | 401 | 402 | 409 | 429 | 502 | 503, code: ApiError["code"], error: string) {
   const body: ApiError = { error, code };
   return c.json(body, status);
 }

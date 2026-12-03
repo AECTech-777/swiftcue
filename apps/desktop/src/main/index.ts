@@ -14,9 +14,11 @@ import {
 } from "@swiftcue/shared";
 import { IPC, isStoreKey, type CaptureResult } from "../shared/ipc";
 import { captureSource, listSources } from "./capture";
+import { setCrashReports, startCrashReporter, watchMainErrors } from "./diagnostics";
 import { Overlay } from "./overlay";
 import { registerShortcuts, unregisterShortcuts } from "./shortcuts";
 import { loadValue, saveValue } from "./store";
+import { Updates } from "./updates";
 
 /** Set by scripts/dev.mjs. Unset in a packaged build. */
 const DEV_URL = process.env.SWIFTCUE_DEV_URL;
@@ -37,12 +39,21 @@ if (!app.isPackaged && process.env.SWIFTCUE_FAKE_MIC) {
   app.commandLine.appendSwitch("use-file-for-fake-audio-capture", process.env.SWIFTCUE_FAKE_MIC);
 }
 
+// Crash reports: collected locally by Crashpad; uploaded to the user's SwiftCue server only if they opted in.
+{
+  const saved = loadValue("settings") as { crashReports?: unknown; serverUrl?: unknown } | null;
+  startCrashReporter(saved?.crashReports === true, typeof saved?.serverUrl === "string" ? saved.serverUrl : "http://localhost:8787");
+  watchMainErrors();
+}
+
 protocol.registerSchemesAsPrivileged([
   { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
 ]);
 
 let mainWindow: BrowserWindow | null = null;
 let hideFromCapture = true;
+
+const updates = new Updates((status) => mainWindow?.webContents.send(IPC.updatesStatus, status));
 
 const overlay = new Overlay({
   url: `${PAGE_URL}#overlay`,
@@ -151,6 +162,7 @@ function applyConfig(config: DesktopConfig) {
   mainWindow?.setContentProtection(hideFromCapture);
   overlay.setProtection(hideFromCapture);
   overlay.setOpacity(clampOpacity(config.overlayOpacity));
+  setCrashReports(config.crashReports === true, typeof config.serverUrl === "string" ? config.serverUrl : "");
   return registerShortcuts(readShortcuts(config.shortcuts), shortcutHandlers);
 }
 
@@ -199,8 +211,10 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.storeSave, (event, key: unknown, value: unknown) => {
     if (!fromDashboard(event) || !isStoreKey(key)) return false;
-    if (key !== "settings" && !Array.isArray(value)) return false;
-    if (key === "settings" && (!value || typeof value !== "object")) return false;
+    // settings: an object. account: an object, or null to sign out. The rest: arrays.
+    if (key === "settings" && (!value || typeof value !== "object" || Array.isArray(value))) return false;
+    if (key === "account" && value !== null && (typeof value !== "object" || Array.isArray(value))) return false;
+    if (key !== "settings" && key !== "account" && !Array.isArray(value)) return false;
     saveValue(key, value);
     return true;
   });
@@ -239,6 +253,16 @@ function registerIpc(): void {
       return { error: "Unknown capture source." };
     }
     return captureWithoutSwiftCue(sourceId);
+  });
+
+  ipcMain.handle(IPC.updatesCheck, async (event) => {
+    if (!fromDashboard(event)) return null;
+    await updates.check();
+    return updates.current();
+  });
+
+  ipcMain.on(IPC.updatesInstall, (event) => {
+    if (fromDashboard(event)) updates.install();
   });
 
   ipcMain.on(IPC.screenCaptureDone, (event) => {
@@ -310,6 +334,9 @@ app.whenReady().then(() => {
   overlay.setProtection(hideFromCapture);
   overlay.setOpacity(clampOpacity(settings?.overlayOpacity));
   registerShortcuts(readShortcuts(settings?.shortcuts), shortcutHandlers);
+  // Tell the dashboard the update status once it has loaded, then keep it posted.
+  mainWindow.webContents.on("did-finish-load", () => mainWindow?.webContents.send(IPC.updatesStatus, updates.current()));
+  updates.start();
 });
 
 app.on("will-quit", () => unregisterShortcuts());

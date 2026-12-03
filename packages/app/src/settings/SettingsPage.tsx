@@ -4,6 +4,9 @@ import { useEffect, useState } from "react";
 import { usePlatform } from "../platform";
 import { isHttpUrl, type AppSettings, type LocalModel } from "./model";
 import { OverlaySettings } from "./OverlaySettings";
+import { AboutSettings, AccountSettings } from "./AccountSettings";
+import type { Account } from "../account/useAccount";
+import type { UpdateStatus } from "../platform";
 import type { TranscriberStatus } from "../transcribe/types";
 import { preloadLocalModel } from "../transcribe/whisper";
 import { AlertIcon, CheckIcon, ChipIcon, CloudIcon, DownloadIcon, MicIcon, ScanIcon, ShieldIcon, SparkIcon, SpeakerIcon } from "../ui/icons";
@@ -16,11 +19,15 @@ export function SettingsPage({
   onChange,
   listening,
   shortcutReport = null,
+  account = null,
+  update = null,
 }: {
   settings: AppSettings;
   onChange: (partial: Partial<AppSettings>) => void;
   listening: boolean;
   shortcutReport?: ShortcutReport | null;
+  account?: Account | null;
+  update?: UpdateStatus | null;
 }) {
   const platform = usePlatform();
   const [serverDraft, setServerDraft] = useState(settings.serverUrl);
@@ -80,6 +87,7 @@ export function SettingsPage({
     onChange({ serverUrl: url });
     setCheck({ state: "checking" });
     try {
+      void account?.refresh();
       const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(5000) });
       const body = (await res.json()) as HealthResponse;
       const missing = [body.stt ? "" : "DEEPGRAM_API_KEY (transcription)", body.ai ? "" : "ANTHROPIC_API_KEY (AI answers)"].filter(Boolean);
@@ -230,6 +238,8 @@ export function SettingsPage({
               </>
             )}
           </section>
+
+          {settings.mode === "cloud" && account ? <AccountSettings account={account} /> : null}
 
           <section className="card" aria-label="AI answers">
             <header className="card-head">
@@ -449,6 +459,8 @@ export function SettingsPage({
               </div>
             </div>
           </section>
+
+          <AboutSettings settings={settings} onChange={onChange} update={update} />
 
           <section className="card" aria-label="Privacy">
             <header className="card-head">

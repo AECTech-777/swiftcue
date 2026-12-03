@@ -1,0 +1,78 @@
+SWIFTCUE TEST STORIES (fictional candidate: Alex Rivera)
+=========================================================
+SwiftCue has no story import, so you type these in once.
+On the Stories page (Ctrl+2), choose "New story", then copy each value into
+the field with the same name. Competencies and Do not claim are comma separated,
+exactly as written below.
+Turn "Confirmed" on only where this file says so.
+
+---------------------------------------------------------
+STORY 1  (Confirmed: ON)
+---------------------------------------------------------
+Title:                     Checkout outage
+The sentence you will say: I led the rollback that brought checkout back in six minutes.
+What was true:             A config change took down checkout for every customer on Black Friday morning.
+What you did:              I paged the on-call team, found the bad flag in the deploy log, rolled it back, and wrote the incident review.
+What changed:              Checkout recovered in 6 minutes instead of our 40-minute average, and we added a config check to CI.
+The number to land:        40 min to 6 min
+Competencies:              outage, incident, pressure, on-call, production
+Do not claim:              managed the team
+Code note:                 (leave empty)
+Used for:                  Behavioral
+
+---------------------------------------------------------
+STORY 2  (Confirmed: ON)
+---------------------------------------------------------
+Title:                     Sign-up page test
+The sentence you will say: I ran a one-week test instead of arguing about the design.
+What was true:             A designer and I disagreed about removing two fields from the sign-up form.
+What you did:              I proposed an A/B test, agreed the success metric with the designer up front, and shared the results with both teams.
+What changed:              The shorter form raised sign-ups by 12%, and we now settle design debates with small tests.
+The number to land:        12% more sign-ups
+Competencies:              disagreement, conflict, designer, data, collaboration
+Do not claim:              (leave empty)
+Code note:                 (leave empty)
+Used for:                  Behavioral
+
+---------------------------------------------------------
+STORY 3  (Confirmed: ON)
+---------------------------------------------------------
+Title:                     Search cache
+The sentence you will say: I cut search latency by putting a cache in front of Postgres.
+What was true:             Product search took 900 ms at peak and traffic was doubling every year.
+What you did:              I added a Redis cache keyed by the normalized query, with a 5-minute TTL and invalidation on product updates.
+What changed:              Search dropped from 900 ms to 120 ms and database load fell by half.
+The number to land:        900 ms to 120 ms
+Competencies:              performance, latency, caching, scaling, search
+Do not claim:              (leave empty)
+Code note:                 Redis cache-aside, key = normalized query, TTL 5 minutes, delete on product update.
+Used for:                  Coding, System design
+
+---------------------------------------------------------
+STORY 4  (Confirmed: leave OFF - this one tests the confirm rules)
+---------------------------------------------------------
+Title:                     Mentoring juniors
+The sentence you will say: (leave empty at first; see guide step B2)
+What was true:             (leave empty)
+What you did:              (leave empty)
+What changed:              (leave empty)
+
+=========================================================
+REQUIRED ANSWERS (the 8 items under "Required answers")
+=========================================================
+Tell me about yourself:
+  I'm a backend engineer with seven years in payments and e-commerce. At ShopNorth I own checkout and search reliability, and I'm looking for a staff role where I can lead incident culture.
+Why this role:
+  Brightcart's checkout runs at a scale where reliability work really matters, and the role combines hands-on backend work with leading incident response.
+Why are you leaving:
+  I've grown a lot at ShopNorth, but the next step I want, a staff role with platform ownership, isn't open there right now.
+What is a strength:
+  I stay calm in incidents. During our Black Friday outage I led the rollback that restored checkout in six minutes.
+What is a weakness:
+  I used to take on too much myself. Now I delegate review work and mentor three juniors instead.
+Where do you see yourself:
+  Leading a platform area, setting reliability standards, and growing other engineers into leads.
+What are your salary expectations:
+  Based on the posted range, I'm targeting around 200,000 base, and I'm flexible on the mix with equity.
+What will you ask them:
+  How is on-call shared across teams, and how do you measure checkout reliability today?

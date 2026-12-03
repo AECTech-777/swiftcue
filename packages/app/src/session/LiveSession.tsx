@@ -4,18 +4,21 @@ import {
   LocalPipeline,
   matchRoutine,
   missingRoutine,
+  summarizeCoaching,
   type RoutineAnswer,
   type Snapshot,
   type Speaker,
   type Story,
 } from "@swiftcue/engine";
 import type { AppCommand, OverlayState, OverlayStatus } from "@swiftcue/shared";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AnswerCard } from "../answer/AnswerCard";
 import type { AnswerState } from "../answer/controller";
 import { useAnswers } from "../answer/useAnswers";
 import type { Channel } from "../audio/channel";
 import type { ContextDocument } from "../documents/model";
+import type { SessionRecord } from "../history/model";
+import { useSessionRecorder } from "../history/useSessionRecorder";
 import { usePlatform } from "../platform";
 import type { AppSettings } from "../settings/model";
 import type { SolveState } from "../solve/controller";
@@ -44,6 +47,7 @@ export function LiveSession({
   onListening,
   onOpenSettings,
   onSettings,
+  onSessionSave,
 }: {
   hidden: boolean;
   stories: Story[];
@@ -53,8 +57,10 @@ export function LiveSession({
   onListening: (on: boolean) => void;
   onOpenSettings: () => void;
   onSettings: (partial: Partial<AppSettings>) => void;
+  onSessionSave: (session: SessionRecord) => void;
 }) {
   const platform = usePlatform();
+  const recorder = useSessionRecorder(settings.mode, onSessionSave);
   const pipeline = useRef(new LocalPipeline());
   const [snap, setSnap] = useState<Snapshot>(pipeline.current.snapshot());
   const [lines, setLines] = useState<Line[]>([]);
@@ -86,9 +92,13 @@ export function LiveSession({
     const speaker = speakerFor(event.channel, pipeline.current.snapshot(), event.text);
     const now = performance.now();
     if (event.final) {
-      setSnap(pipeline.current.pushFinal(speaker, event.text, now));
+      const next = pipeline.current.pushFinal(speaker, event.text, now, event.speechMs ?? null);
+      setSnap(next);
       setPartials((current) => ({ ...current, [speaker]: undefined }));
       addLine(speaker, event.text);
+      if (speaker === "candidate" && next.speech) {
+        recorder.delivery({ words: next.speech.words, speechMs: event.speechMs ?? null, flags: next.speech.flags });
+      }
     } else {
       setSnap(pipeline.current.pushPartial(speaker, event.text, now));
       setPartials((current) => ({ ...current, [speaker]: event.text }));
@@ -178,7 +188,30 @@ export function LiveSession({
 
   function addLine(speaker: Speaker, text: string) {
     setLines((current) => [...current.slice(-(MAX_LINES - 1)), { id: crypto.randomUUID(), speaker, text, at: Date.now() }]);
+    recorder.line(speaker, text);
   }
+
+  // History: each settled question with its cue, each finished AI answer, each solution.
+  const { question: recordQuestion, answer: recordAnswer, solve: recordSolve } = recorder;
+  const cue = snap.cue;
+  useEffect(() => {
+    if (!cue || snap.early) return;
+    recordQuestion(
+      cue.question,
+      cue.questionKind,
+      cue.status === "ready" ? (cue.sources[0]?.title ?? null) : null,
+      cue.status === "ready" ? cue.claim : null,
+    );
+  }, [cue, snap.early, recordQuestion]);
+  const answerState = answers.state;
+  useEffect(() => {
+    if (answerState.status === "done" && answerState.text) recordAnswer(answerState.question, answerState.text, answerState.model);
+  }, [answerState.status, answerState.text, answerState.question, answerState.model, recordAnswer]);
+  const solveState = solver.state;
+  useEffect(() => {
+    if (solveState.status === "done" && solveState.text) recordSolve(solveState.text);
+  }, [solveState.status, solveState.text, recordSolve]);
+  const coaching = useMemo(() => summarizeCoaching(recorder.deliveries), [recorder.deliveries]);
 
   async function toggle() {
     if (active) await stop();
@@ -201,6 +234,7 @@ export function LiveSession({
     setPartials({});
     answers.controller.reset();
     solver.clear();
+    recorder.end();
     if (active) setSnap(pipeline.current.markListening());
   }
 
@@ -332,19 +366,32 @@ export function LiveSession({
                 ))}
               </ol>
             </section>
-            {snap.speech && snap.speech.flags.length > 0 ? (
+            {(snap.speech && snap.speech.flags.length > 0) || coaching.answers > 0 ? (
               <section className="card" aria-label="Delivery">
                 <header className="card-head">
                   <AlertIcon />
                   Delivery
+                  <span className="spacer" />
+                  {coaching.answers > 0 ? (
+                    <span className="faint coach-line" data-testid="coach-line">
+                      {coaching.wordsPerMinute !== null ? `${coaching.wordsPerMinute} wpm · ` : ""}
+                      {coaching.fillers.reduce((n, f) => n + f.count, 0)} fillers · {coaching.answers} {coaching.answers === 1 ? "answer" : "answers"}
+                    </span>
+                  ) : null}
                 </header>
-                <ul className="card-body flags" data-testid="flags">
-                  {snap.speech.flags.map((flag) => (
-                    <li key={`${flag.kind}-${flag.detail}`} className="flag">
-                      {flag.detail}
-                    </li>
-                  ))}
-                </ul>
+                {snap.speech && snap.speech.flags.length > 0 ? (
+                  <ul className="card-body flags" data-testid="flags">
+                    {snap.speech.flags.map((flag) => (
+                      <li key={`${flag.kind}-${flag.detail}`} className="flag">
+                        {flag.detail}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="card-body faint" style={{ margin: 0 }}>
+                    Your last answer had nothing to flag.
+                  </p>
+                )}
               </section>
             ) : null}
           </div>

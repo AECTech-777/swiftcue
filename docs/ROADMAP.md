@@ -137,16 +137,35 @@ Rules:
   - Protection checked from outside: another app capturing the screen saw 0% of the overlay while protected, and 55% once protection was off.
   - One real Claude solve of a C++ screenshot: first words in 1.8 s, the full solution in 8.9 s.
 
-### Phase 5: Sessions, coaching, release
+### Phase 5: Sessions, coaching, release (done, except what needs outside accounts)
 
-- **Session history** saved locally. Optional cloud sync once accounts exist.
-- **Live speech coaching:** pace from timestamps, fillers, vague wording, missing number.
-- **Server:** accounts and auth, then billing with free, credit and subscription tiers.
+- **Session history** (`packages/app/src/history`):
+  - Recorded as you go: the transcript, questions with the story the cue used and the AI answer, screen solutions, and per-answer delivery.
+  - Saved on the device: `sessions.json` on desktop, browser storage on the web, newest 100 kept.
+  - A session ends on Clear, after 30 idle minutes, or when the app closes.
+  - The History page (Ctrl+4) shows a report: stats, delivery notes, an AI debrief (`POST /v1/report`, or Ollama), questions, solutions and the transcript. It can be copied or downloaded as Markdown.
+- **Live speech coaching:**
+  - Pace comes from transcriber timestamps: Deepgram word start and duration, or the Whisper segment's length.
+  - `summarizeCoaching` in the engine rolls up pace, fast and slow answers, fillers, vague words, missing numbers and the longest answer into notes.
+- **Server accounts** (`apps/server/src/accounts.ts`, built-in `node:sqlite`):
+  - Email and password with scrypt, and revocable 30-day tokens stored as SHA-256 hashes.
+  - Free and Pro plans plus credits, metered per calendar month. AI requests count at their first words; transcription counts from the app's reports once a minute.
+  - The app stores its token DPAPI-encrypted (`safeStorage`).
+- **Billing** (`apps/server/src/billing.ts`, `stripe` 23.1.0): Checkout (subscription and credit pack), the customer portal, and signed, applied-once webhooks.
 - **Release:**
-  - NSIS installer next to the portable build.
-  - Code signing certificate.
-  - Auto-update with `electron-updater`.
-  - App icon and crash reporting.
+  - NSIS installer plus the portable build, and an original icon (`apps/desktop/build`).
+  - `electron-updater` 6.8.12 against GitHub Releases. The portable build reports that it can't self-update.
+  - Signing switches on when `CSC_LINK` and `CSC_KEY_PASSWORD` are set.
+  - Crash reports (Crashpad minidumps and JavaScript errors) go to the user's own server, only after opt-in.
+- **Tests:** 78 unit tests and 84 e2e checks, including a real renderer crash uploading a minidump, and an update downloaded and verified from a local feed.
+
+Still to do, because each needs an outside account or a purchase:
+
+- A code-signing certificate, or Azure Trusted Signing. Then add `publisherName` so updates are checked against the signature.
+- Live Stripe keys, prices and the webhook endpoint on the hosted server.
+- The first GitHub Release (`npm run release -w @swiftcue/desktop` with `GH_TOKEN`).
+- Password reset by email, which needs an email service.
+- Optional cloud sync of history.
 
 ## Decisions
 
@@ -157,4 +176,5 @@ Rules:
 | Local speech-to-text | **Decided:** Whisper tiny.en or base.en through transformers.js (it replaced whisper.cpp; see Phase 2) |
 | Local AI | **Decided:** Ollama, with the user's choice of model |
 | Server hosting | Any Node host. Fly.io or Render keeps latency low. |
-| Auth | Deferred to Phase 5. Until then, the server takes a dev key. |
+| Auth | **Decided:** email and password accounts on the server (Phase 5). A server without `ACCOUNTS_DB` stays single-user. |
+| Billing | **Decided:** Stripe Checkout and the customer portal; Free, Pro and credit packs |

@@ -144,7 +144,13 @@ export class WhisperTranscriber implements Transcriber {
       const job = this.queue.shift()!;
       try {
         const text = cleanWhisperText(await engine.transcribe(job.samples));
-        if (text) this.handlers?.onTranscript({ channel: job.channel, text, final: job.final });
+        if (text) {
+          this.handlers?.onTranscript(
+            job.final
+              ? { channel: job.channel, text, final: true, speechMs: Math.round(job.samples.length / 16) }
+              : { channel: job.channel, text, final: false },
+          );
+        }
       } catch (error) {
         this.handlers?.onStatus({ kind: "error", message: error instanceof Error ? error.message : "Transcription failed." });
       }

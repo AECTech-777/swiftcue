@@ -9,6 +9,8 @@ export {
   type OverlayHost,
   type Platform,
   type ScreenCapture,
+  type UpdateHost,
+  type UpdateStatus,
   type StoreKey,
   type WindowControls,
 } from "./platform";

@@ -81,6 +81,15 @@ export function useAudioSession(settings: AppSettings, onTranscript: (event: Tra
             return { ...s, phase: "error", error: status.message };
         }
       });
+      // A transcriber that gave up (connection lost, plan limit reached) releases the microphone too.
+      if (status.kind === "error") {
+        const c = capture.current;
+        const t = transcriber.current;
+        capture.current = null;
+        transcriber.current = null;
+        void c?.stop();
+        void t?.stop().catch(() => undefined);
+      }
     };
 
     const engine: Transcriber =

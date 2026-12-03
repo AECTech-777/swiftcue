@@ -1,0 +1,4 @@
+Brightcart interview notes (fictional)
+- Interviewers: Dana (engineering manager), Sam (staff engineer).
+- Brightcart moved checkout to Go in 2025. They care about p99 latency and incident culture.
+- Questions I want to ask: how on-call is shared, how they measure checkout reliability.

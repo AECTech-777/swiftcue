@@ -32,3 +32,9 @@ coverage/
 .DS_Store
 Thumbs.db
 *.log
+
+# Server data: accounts database and crash reports
+apps/server/data/
+*.db
+*.db-wal
+*.db-shm

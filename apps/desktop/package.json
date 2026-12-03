@@ -1,7 +1,7 @@
 {
   "name": "@swiftcue/desktop",
   "productName": "SwiftCue",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "description": "SwiftCue for Windows.",
@@ -10,24 +10,28 @@
     "dev": "node scripts/dev.mjs",
     "build": "node scripts/esbuild.mjs && vite build",
     "start": "electron .",
-    "exe": "npm run build && electron-builder --win portable"
+    "exe": "npm run build && electron-builder --win portable --publish never",
+    "dist": "npm run build && electron-builder --win nsis portable --publish never",
+    "release": "npm run build && electron-builder --win nsis portable --publish always"
   },
   "devDependencies": {
     "@swiftcue/app": "*",
+    "@swiftcue/shared": "*",
     "@vitejs/plugin-react": "^6.3.0",
     "electron": "45.4.1",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "vite": "^8.3.8",
-    "@swiftcue/shared": "*"
+    "vite": "^8.3.8"
   },
   "build": {
     "appId": "com.swiftcue.desktop",
     "productName": "SwiftCue",
+    "copyright": "Copyright © 2026 SwiftCue",
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "build"
     },
     "files": [
       "out/**/*",
@@ -37,12 +41,37 @@
     "asar": true,
     "win": {
       "target": [
+        "nsis",
         "portable"
       ],
-      "signAndEditExecutable": false
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": true
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "SwiftCue",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "SwiftCue-Setup-${version}.${ext}"
     },
     "portable": {
-      "artifactName": "SwiftCue.exe"
-    }
+      "artifactName": "SwiftCue-${version}-portable.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "AECTech-777",
+        "repo": "swiftcue",
+        "releaseType": "release"
+      }
+    ]
+  },
+  "dependencies": {
+    "electron-updater": "6.8.12"
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "swiftcue-monorepo",
-  "version": "0.2.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -15,7 +15,8 @@
     "test": "npm test -w @swiftcue/engine && npm test -w @swiftcue/app && npm test -w @swiftcue/server",
     "typecheck": "tsc -p packages/engine && tsc -p packages/shared && tsc -p packages/app && tsc -p apps/desktop && tsc -p apps/desktop/tsconfig.node.json && tsc -p apps/web && tsc -p apps/server",
     "server": "npm run dev -w @swiftcue/server",
-    "e2e": "npm run build && tsx tests/e2e/run.ts"
+    "e2e": "npm run build && tsx tests/e2e/run.ts",
+    "dist": "npm run dist -w @swiftcue/desktop"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

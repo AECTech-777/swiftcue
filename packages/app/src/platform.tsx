@@ -31,6 +31,27 @@ export interface Platform {
   screen: ScreenCapture;
   /** The always-on-top overlay and global shortcuts. Null when the host has none (the web app). */
   overlay: OverlayHost | null;
+  /** The app's version, e.g. "0.5.0". */
+  version: string;
+  /** Self-updating. Null when the host updates some other way (the web app deploys new builds). */
+  updates: UpdateHost | null;
+}
+
+export interface UpdateStatus {
+  state: "idle" | "checking" | "none" | "available" | "downloading" | "ready" | "error" | "unsupported";
+  /** The new version, once one is found. */
+  version: string | null;
+  /** Download progress, 0..1. */
+  progress: number | null;
+  /** Error text, or why this build can't update itself. */
+  detail: string;
+}
+
+export interface UpdateHost {
+  onStatus(handler: (status: UpdateStatus) => void): () => void;
+  check(): Promise<void>;
+  /** Restarts into the downloaded update. */
+  install(): void;
 }
 
 export interface ScreenCapture {
@@ -59,7 +80,7 @@ export interface OverlayHost {
   toggle(): Promise<OverlayStatus | null>;
 }
 
-export type StoreKey = "stories" | "routine" | "settings" | "documents";
+export type StoreKey = "stories" | "routine" | "settings" | "documents" | "sessions" | "account";
 
 export interface KeyValueStore {
   /** Returns the saved value, or null when nothing is saved. Callers validate the shape. */

@@ -31,6 +31,10 @@ export interface DesktopConfig {
   /** Exclude SwiftCue's windows from screen capture and sharing (Windows: WDA_EXCLUDEFROMCAPTURE). */
   hideFromCapture: boolean;
   overlayOpacity: number;
+  /** Upload crash reports to the SwiftCue server (the user opted in). */
+  crashReports: boolean;
+  /** The SwiftCue server, where crash reports go. */
+  serverUrl: string;
 }
 
 /** Things the session can be asked to do, by a shortcut or the overlay. */

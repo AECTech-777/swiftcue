@@ -7,6 +7,9 @@ declare global {
   }
 }
 
+/** Set at build time from apps/desktop/package.json (vite.config.ts). */
+declare const __SWIFTCUE_VERSION__: string;
+
 function bridge(): DesktopBridge {
   const value = window.swiftcue;
   if (!value) throw new Error("The SwiftCue preload bridge is missing. Open this page through the desktop app.");
@@ -55,6 +58,14 @@ export function desktopPlatform(): Platform {
       },
       sharing: () => false,
       stopSharing: () => undefined,
+    },
+    version: __SWIFTCUE_VERSION__,
+    updates: {
+      onStatus: (handler) => b.onUpdateStatus(handler),
+      check: async () => {
+        await b.checkForUpdates();
+      },
+      install: () => b.installUpdate(),
     },
     overlay: {
       publish: (state) => b.publishOverlay(state),

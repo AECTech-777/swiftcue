@@ -92,14 +92,25 @@ export async function startMockDeepgram(options: MockOptions = {}) {
     });
   }
 
-  async function speak(ws: WebSocket, sentence: string, wordMs: number) {
+  /** Says one utterance, or several separated by " || " (a question, then an answer). */
+  async function speak(ws: WebSocket, script: string, wordMs: number) {
+    const [first, ...rest] = script.split(" || ");
+    await speakOne(ws, first!, wordMs);
+    for (const next of rest) {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      await speakOne(ws, next, wordMs);
+    }
+  }
+
+  async function speakOne(ws: WebSocket, sentence: string, wordMs: number) {
     const words = sentence.split(" ");
     const send = (body: object) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(body));
     for (let i = 1; i <= words.length; i += 1) {
       await new Promise((resolve) => setTimeout(resolve, wordMs));
       send({ type: "Results", is_final: false, speech_final: false, channel: { alternatives: [{ transcript: words.slice(0, i).join(" ") }] } });
     }
-    send({ type: "Results", is_final: true, speech_final: true, channel: { alternatives: [{ transcript: sentence }] } });
+    // Like Deepgram: where the words sit in the stream, in seconds. Here, 0.4 s per word.
+    send({ type: "Results", is_final: true, speech_final: true, start: 1.5, duration: words.length * 0.4, channel: { alternatives: [{ transcript: sentence }] } });
   }
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

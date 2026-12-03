@@ -8,7 +8,13 @@ import { fallbackFor, streamMessages } from "./answer";
  * Correctness matters more than the first word here, so effort is "medium" and the
  * model reasons (adaptive thinking) before it writes; the app shows "Thinking" meanwhile.
  */
-export function streamSolve(c: Context, client: Anthropic, request: SolveRequest, log: ((line: string) => void) | null = null) {
+export function streamSolve(
+  c: Context,
+  client: Anthropic,
+  request: SolveRequest,
+  log: ((line: string) => void) | null = null,
+  onText: (() => void) | null = null,
+) {
   return streamMessages(
     c,
     client,
@@ -31,6 +37,7 @@ export function streamSolve(c: Context, client: Anthropic, request: SolveRequest
     },
     "solve",
     log,
+    onText,
   );
 }
 

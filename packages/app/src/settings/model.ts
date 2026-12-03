@@ -43,6 +43,8 @@ export interface AppSettings {
   overlayOpacity: number;
   /** Desktop: global shortcuts. "" turns one off. */
   shortcuts: Record<ShortcutAction, string>;
+  /** Send crash reports and errors to the SwiftCue server. Off until the user turns it on. */
+  crashReports: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -62,6 +64,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hideFromCapture: true,
   overlayOpacity: 0.95,
   shortcuts: DEFAULT_SHORTCUTS,
+  crashReports: false,
 };
 
 export function readSettings(raw: unknown): AppSettings {
@@ -86,6 +89,7 @@ export function readSettings(raw: unknown): AppSettings {
     hideFromCapture: typeof v.hideFromCapture === "boolean" ? v.hideFromCapture : d.hideFromCapture,
     overlayOpacity: v.overlayOpacity === undefined ? d.overlayOpacity : clampOpacity(v.overlayOpacity),
     shortcuts: readShortcuts(v.shortcuts),
+    crashReports: typeof v.crashReports === "boolean" ? v.crashReports : d.crashReports,
   };
 }
 

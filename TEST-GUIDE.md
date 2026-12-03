@@ -8,9 +8,9 @@ npm test
 npm run e2e
 ```
 
-**Unit tests (62):**
+**Unit tests (78):**
 
-- Engine (16): question detection, story matching, the confirm rules, the "Do not claim" guard, follow-ups, speech checks, and no network calls.
+- Engine (19): question detection, story matching, the confirm rules, the "Do not claim" guard, follow-ups, speech checks, and no network calls. Pace from the transcriber's timestamps, and the session coaching summary.
 - Audio and transcription (9):
   - Deepgram utterance assembly and PCM conversion.
   - Voice-activity segmenting, including someone already talking when listening starts and very long speech.
@@ -26,7 +26,15 @@ npm run e2e
   - A cloud solve goes through the real server with the screenshot as an image block. A local solve sends Ollama the image, and a model without vision is refused before anything is sent.
   - Key presses become shortcuts from the physical key. Shift-only and bare keys are rejected, and stored shortcuts are validated.
   - Opacity can't go below 35%.
-- Server (17):
+- History and accounts in the app (4):
+  - Stored sessions are validated, newest first, and capped. The title, coaching and Markdown export are checked.
+  - Sign-up from the app, after which every cloud request carries the token.
+  - Deepgram's word timestamps become speech timing, and streamed seconds are reported to the server, which stops listening at the plan limit.
+- Server (26):
+  - Accounts: scrypt password hashes, revocable tokens, clear errors for a taken email, a short password or a wrong password. Cloud routes need sign-in.
+  - Metering: an answer counts at its first words, so a cancelled one is free. Credits take over after the allowance, then a 402. Transcription reports are capped, and the allowance resets each month.
+  - Stripe, through the official SDK against a mock: checkout for Pro and credits, and the portal. Forged webhooks are rejected, each event is applied once, and a cancellation returns the plan to Free while keeping credits.
+  - Crash reports: Electron minidumps (plain and gzipped) and JavaScript errors are saved; malformed ones are refused.
   - Speech tokens, CORS, rate limits.
   - Answers stream through the official Anthropic SDK to a mock Messages API. The request carries `effort: low`, a cached system prompt that stays byte-identical across questions, and `fallbacks: "default"` (none for Haiku).
   - Refusals and API errors are reported clearly, and the upstream request is cancelled when the app stops reading.
@@ -37,6 +45,9 @@ npm run e2e
 
 | Scenario | What it proves |
 | --- | --- |
+| `history` | A spoken question and a spoken answer (room microphone). The live delivery line shows pace from Deepgram's timestamps and the filler. Clear saves the session. History shows 2 questions, 1 answer, pace, fillers, delivery notes and the story per question. The AI debrief streams with the transcript and measured delivery, and the session and debrief survive a restart. Delete asks twice. |
+| `account` | A server with accounts refuses cloud AI until sign-in, and says so. You create an account in Settings, and the token is stored DPAPI-encrypted. Answers work and count against Free. A signed Stripe webhook upgrades the plan to Pro. You stay signed in after a restart. At the limit, the answer card says how to continue. Crash reports: nothing is sent before consent; after it, a JavaScript error and a real renderer crash (minidump) reach the server. |
+| `updates` | Against a local update feed: version 0.5.1 is found, downloaded and verified (sha512). The sidebar and Settings offer **Restart to install**. |
 | `overlay` | All five global shortcuts register with Windows. The overlay opens as its own window with capture protection on, and mirrors the cue and AI answer. Its capture button takes a real screenshot (not blank, at most 1920 px) that the solver answers in the overlay and the dashboard. A dragged region sends only that part. A separate app capturing the screen sees none of the overlay while it is protected, and sees it once protection is off. Click-through, opacity synced to Settings, and Ctrl+Shift+Space pressed through Windows hides and shows it. |
 | `ui` | Keyboard navigation, Settings switches, a typed coding question shows the code pane |
 | `cloud` | Mic audio streamed as 16-bit PCM, an early cue while the question is still arriving, the final cue, the "Do not claim" warning. The AI answer streams from Claude through the server, starts early, is grounded in the resume and story, and shows time to first words. Also a clean close, and a clear error when the server is down. |
@@ -95,3 +106,27 @@ Run `npm run server` (with `DEEPGRAM_API_KEY` set) and `npm run dev`, or use `np
     Expected:
     - SwiftCue's dashboard and overlay are not in the shared picture.
     - Turn off **Settings → Overlay → Hide SwiftCue from screen sharing**: both windows appear in the share, and the overlay footer says "Visible to screen capture".
+14. **History and debrief.** Answer two or three questions out loud with **Hear my answers** on, then choose **Clear**. On **History** (Ctrl+4), the session shows your pace and fillers. Choose **Write the debrief**, then **Download** to save it as Markdown.
+15. **Accounts and Stripe (test mode).** Create a Stripe account, stay in test mode, and create two prices: a monthly "Pro" subscription and a one-time "300 credits".
+
+    Start the server:
+    ```powershell
+    $env:ACCOUNTS_DB = "data/swiftcue.db"
+    $env:STRIPE_SECRET_KEY = "sk_test_..."
+    $env:STRIPE_PRICE_PRO = "price_..."
+    $env:STRIPE_PRICE_CREDITS = "price_..."
+    stripe listen --forward-to localhost:8787/v1/billing/webhook   # prints the webhook secret
+    $env:STRIPE_WEBHOOK_SECRET = "whsec_..."
+    npm run server
+    ```
+
+    Expected:
+    - In **Settings → Account**, create an account. **Upgrade to Pro** opens Stripe Checkout in your browser.
+    - Pay with the test card 4242 4242 4242 4242.
+    - Back in SwiftCue, the account shows **Pro**. **Manage billing** opens Stripe's portal, and cancelling there returns the plan to Free.
+16. **Installer and updates.** Run `npm run dist`, then install `apps/desktop/release/SwiftCue-Setup-<version>.exe`. Windows SmartScreen warns, because the build is unsigned; choose **More info → Run anyway**.
+
+    Expected:
+    - SwiftCue is in the Start menu with its icon. Uninstalling keeps `%APPDATA%\SwiftCue`.
+    - To try updates: bump the version, run `npm run release -w @swiftcue/desktop` with `GH_TOKEN` set, and start the installed app. Within a minute, **Update ready** appears in the sidebar.
+17. **Crash reports.** Turn on **Settings → About → Send crash reports**, then make the renderer crash (or wait for a real error). A report appears in the server's `data/crashes` folder.

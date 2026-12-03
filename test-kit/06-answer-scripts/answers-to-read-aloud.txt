@@ -1,0 +1,27 @@
+ANSWERS TO READ ALOUD (with "Hear my answers" on)
+Each answer is built to trigger one coaching check. Read it at the pace described.
+
+A1  CLEAN ANSWER (normal pace, about 150 words per minute; takes ~20 seconds)
+    "On Black Friday a config change took down checkout. I paged the on-call
+    team, found the bad flag in the deploy log and rolled it back. Checkout was
+    back in six minutes instead of our forty-minute average, and we added a
+    config check to CI so it can't happen again."
+    Expect: pace shown, no fillers flagged.
+
+A2  FILLERS AND VAGUE WORDS (relaxed pace, take about 10 seconds)
+    "Um, so basically I kind of ran a test, like, with the designer. It was
+    sort of a lot better and, you know, stuff improved a bunch."
+    Expect: fillers (um, basically, kind of, sort of, you know) and vague
+    words (a lot, stuff) appear under Delivery. If you read it quickly, the
+    pace is flagged as well.
+
+A3  TOO FAST (read A1 as fast as you can, in under 10 seconds)
+    Expect: the pace is flagged as fast.
+
+A4  MISSING NUMBER (answer the search question without the number)
+    "Search was slow, so I put a Redis cache in front of Postgres, keyed by the
+    normalized query, and it got much faster."
+    Expect: a note that the answer left out the story's number (900 ms to 120 ms).
+
+A5  VERY SLOW (read A1 with a 2-second pause between every few words)
+    Expect: the pace is flagged as slow.
