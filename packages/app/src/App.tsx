@@ -11,6 +11,8 @@ import { usePlatform, type UpdateStatus } from "./platform";
 import { LiveSession } from "./session/LiveSession";
 import { SettingsPage } from "./settings/SettingsPage";
 import { readSettings, type AppSettings } from "./settings/model";
+import { describeServer, NoticeToast, ServerIndicator, useServerNotices } from "./account/ServerStatus";
+import { useServerStatus } from "./account/useServerStatus";
 import { loadRoutine, loadStories, saveRoutine, saveStories } from "./storage";
 import { StoryBank } from "./stories/StoryBank";
 import { BookIcon, ChipIcon, ClockIcon, CloudIcon, DocIcon, DownloadIcon, GearIcon, LiveIcon, LogoMark, PinIcon } from "./ui/icons";
@@ -36,7 +38,7 @@ export function App() {
   const [routine, setRoutine] = useState<RoutineAnswer[]>([]);
   const [documents, setDocuments] = useState<ContextDocument[]>([]);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
-  const [settings, setSettings] = useState<AppSettings>(readSettings(null));
+  const [settings, setSettings] = useState<AppSettings>(() => readSettings(null, platform.serverUrl));
   const [loaded, setLoaded] = useState(false);
   const [listening, setListening] = useState(false);
 
@@ -49,14 +51,14 @@ export function App() {
         setRoutine(answers);
         setDocuments(readDocuments(rawDocuments));
         setSessions(readSessions(rawSessions));
-        setSettings(readSettings(rawSettings));
+        setSettings(readSettings(rawSettings, platform.serverUrl));
         setLoaded(true);
       },
     );
     return () => {
       cancel = true;
     };
-  }, [store]);
+  }, [store, platform.serverUrl]);
 
   useEffect(() => {
     if (loaded) void saveStories(store, stories);
@@ -94,6 +96,17 @@ export function App() {
 
   // Waits for the saved settings, so it never checks the default server address first.
   const account = useAccount(settings.serverUrl, loaded && settings.mode === "cloud", openUrl);
+
+  // Is the SwiftCue server reachable? Shown in the sidebar, with a notice when it drops or comes back.
+  const server = useServerStatus(settings.serverUrl, loaded && settings.mode === "cloud");
+  const [notice, dismissNotice] = useServerNotices(server.status);
+  const refreshAccount = useRef(account.refresh);
+  refreshAccount.current = account.refresh;
+  const serverState = server.status.state;
+  useEffect(() => {
+    // Back online: the account check that failed while offline runs again.
+    if (serverState === "online") void refreshAccount.current();
+  }, [serverState]);
 
   // Desktop: global shortcuts, capture protection, overlay opacity and crash reports follow the settings.
   const [shortcutReport, setShortcutReport] = useState<ShortcutReport | null>(null);
@@ -146,6 +159,10 @@ export function App() {
   const blank = missingRoutine(routine).length;
   const confirmed = stories.filter((story) => story.confirmed).length;
   const plan = account.signedIn && account.info ? PLANS[account.info.plan].label : null;
+  const serverSummary = describeServer(server.status, {
+    aiEnabled: settings.aiEnabled,
+    signInNeeded: account.server?.accounts === true && !account.signedIn,
+  });
 
   return (
     <div className="shell">
@@ -202,6 +219,7 @@ export function App() {
               <Switch label="Keep on top" checked={settings.alwaysOnTop} onChange={(on) => updateSettings({ alwaysOnTop: on })} />
             </div>
           ) : null}
+          <ServerIndicator summary={serverSummary} onRetry={() => void server.recheck()} />
           <button type="button" className="mode-card" onClick={() => setPage("settings")}>
             {settings.mode === "cloud" ? <CloudIcon /> : <ChipIcon />}
             <span>
@@ -249,8 +267,11 @@ export function App() {
           shortcutReport={shortcutReport}
           account={account}
           update={update}
+          serverSummary={serverSummary}
+          onServerCheck={() => void server.recheck()}
         />
       </section>
+      <NoticeToast notice={notice} onClose={dismissNotice} />
     </div>
   );
 }

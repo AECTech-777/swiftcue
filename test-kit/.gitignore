@@ -1,2 +1,4 @@
 profiles/
 server-data/
+# A copy of the guide with this server's real address; kept off GitHub.
+*-local.pdf

@@ -1,4 +1,4 @@
-import { grabFrame, type OverlayBridge, type Platform } from "@swiftcue/app";
+import { builtInServerUrl, grabFrame, type OverlayBridge, type Platform } from "@swiftcue/app";
 import type { DesktopBridge } from "../src/shared/ipc";
 
 declare global {
@@ -9,6 +9,8 @@ declare global {
 
 /** Set at build time from apps/desktop/package.json (vite.config.ts). */
 declare const __SWIFTCUE_VERSION__: string;
+/** The built-in SwiftCue server, from SWIFTCUE_SERVER_URL at build time (vite.config.ts). */
+declare const __SWIFTCUE_SERVER_URL__: string;
 
 function bridge(): DesktopBridge {
   const value = window.swiftcue;
@@ -60,6 +62,7 @@ export function desktopPlatform(): Platform {
       stopSharing: () => undefined,
     },
     version: __SWIFTCUE_VERSION__,
+    serverUrl: builtInServerUrl(__SWIFTCUE_SERVER_URL__),
     updates: {
       onStatus: (handler) => b.onUpdateStatus(handler),
       check: async () => {

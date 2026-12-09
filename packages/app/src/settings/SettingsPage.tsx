@@ -1,9 +1,11 @@
-import { CLOUD_MODELS, CODE_LANGUAGES, type HealthResponse, type ShortcutReport } from "@swiftcue/shared";
+import { CLOUD_MODELS, CODE_LANGUAGES, type ShortcutReport } from "@swiftcue/shared";
 import { listOllamaModels } from "../answer/providers";
 import { useEffect, useState } from "react";
 import { usePlatform } from "../platform";
 import { isHttpUrl, type AppSettings, type LocalModel } from "./model";
 import { OverlaySettings } from "./OverlaySettings";
+import { AdvancedSettings } from "./AdvancedSettings";
+import type { ServerSummary } from "../account/ServerStatus";
 import { AboutSettings, AccountSettings } from "./AccountSettings";
 import type { Account } from "../account/useAccount";
 import type { UpdateStatus } from "../platform";
@@ -12,7 +14,6 @@ import { preloadLocalModel } from "../transcribe/whisper";
 import { AlertIcon, CheckIcon, ChipIcon, CloudIcon, DownloadIcon, MicIcon, ScanIcon, ShieldIcon, SparkIcon, SpeakerIcon } from "../ui/icons";
 import { Segmented, Switch } from "../ui/Switch";
 
-type Check = { state: "idle" | "checking" } | { state: "ok" | "warn" | "error"; text: string };
 
 export function SettingsPage({
   settings,
@@ -21,6 +22,8 @@ export function SettingsPage({
   shortcutReport = null,
   account = null,
   update = null,
+  serverSummary = null,
+  onServerCheck,
 }: {
   settings: AppSettings;
   onChange: (partial: Partial<AppSettings>) => void;
@@ -28,10 +31,10 @@ export function SettingsPage({
   shortcutReport?: ShortcutReport | null;
   account?: Account | null;
   update?: UpdateStatus | null;
+  serverSummary?: ServerSummary | null;
+  onServerCheck?: () => void;
 }) {
   const platform = usePlatform();
-  const [serverDraft, setServerDraft] = useState(settings.serverUrl);
-  const [check, setCheck] = useState<Check>({ state: "idle" });
   const [model, setModel] = useState<{ state: "idle" | "loading" | "ready" | "error"; progress: number | null; text: string }>({
     state: "idle",
     progress: null,
@@ -65,8 +68,6 @@ export function SettingsPage({
     }
   }
 
-  useEffect(() => setServerDraft(settings.serverUrl), [settings.serverUrl]);
-
   useEffect(() => {
     const refresh = () =>
       void navigator.mediaDevices
@@ -77,29 +78,6 @@ export function SettingsPage({
     navigator.mediaDevices?.addEventListener("devicechange", refresh);
     return () => navigator.mediaDevices?.removeEventListener("devicechange", refresh);
   }, []);
-
-  async function testServer() {
-    const url = serverDraft.trim().replace(/\/+$/, "");
-    if (!isHttpUrl(url)) {
-      setCheck({ state: "error", text: "Enter an http:// or https:// address." });
-      return;
-    }
-    onChange({ serverUrl: url });
-    setCheck({ state: "checking" });
-    try {
-      void account?.refresh();
-      const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(5000) });
-      const body = (await res.json()) as HealthResponse;
-      const missing = [body.stt ? "" : "DEEPGRAM_API_KEY (transcription)", body.ai ? "" : "ANTHROPIC_API_KEY (AI answers)"].filter(Boolean);
-      setCheck(
-        missing.length === 0
-          ? { state: "ok", text: `Connected. Cloud transcription and AI answers are ready (server ${body.version}).` }
-          : { state: "warn", text: `The server is up, but ${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not set on it.` },
-      );
-    } catch {
-      setCheck({ state: "error", text: `No SwiftCue server answered at ${url}.` });
-    }
-  }
 
   async function download(next: LocalModel) {
     setModel({ state: "loading", progress: null, text: "Opening the model" });
@@ -149,40 +127,7 @@ export function SettingsPage({
                 />
               </div>
             </div>
-            {settings.mode === "cloud" ? (
-              <>
-                <div className="setting-row">
-                  <div className="label">
-                    <strong>SwiftCue server</strong>
-                    <span>Issues 30-second tokens. Your Deepgram key stays on the server.</span>
-                  </div>
-                  <div className="control">
-                    <input
-                      className="input"
-                      aria-label="Server address"
-                      value={serverDraft}
-                      spellCheck={false}
-                      onChange={(event) => setServerDraft(event.target.value)}
-                      onBlur={() => {
-                        const url = serverDraft.trim().replace(/\/+$/, "");
-                        if (isHttpUrl(url)) onChange({ serverUrl: url });
-                      }}
-                    />
-                    <button type="button" className="btn" onClick={() => void testServer()} disabled={check.state === "checking"}>
-                      {check.state === "checking" ? "Checking…" : "Test"}
-                    </button>
-                  </div>
-                </div>
-                {check.state === "ok" || check.state === "warn" || check.state === "error" ? (
-                  <div className="setting-note">
-                    <p className={check.state === "ok" ? "notice" : `notice ${check.state}`} data-testid="server-check">
-                      {check.state === "ok" ? <CheckIcon color="var(--live)" /> : <AlertIcon />}
-                      {check.text}
-                    </p>
-                  </div>
-                ) : null}
-              </>
-            ) : (
+            {settings.mode === "cloud" ? null : (
               <>
                 <div className="setting-row">
                   <div className="label">
@@ -461,6 +406,8 @@ export function SettingsPage({
           </section>
 
           <AboutSettings settings={settings} onChange={onChange} update={update} />
+
+          <AdvancedSettings settings={settings} onChange={onChange} serverSummary={serverSummary} onServerCheck={onServerCheck} />
 
           <section className="card" aria-label="Privacy">
             <header className="card-head">

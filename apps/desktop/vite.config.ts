@@ -6,6 +6,15 @@ import { readFileSync } from "node:fs";
 const here = (relative: string) => fileURLToPath(new URL(relative, import.meta.url));
 
 /**
+ * The SwiftCue server this build ships with. Set SWIFTCUE_SERVER_URL when building the installer,
+ * e.g. https://swiftcue.example.com; without it, builds use a server on this computer.
+ */
+const serverUrl = (process.env.SWIFTCUE_SERVER_URL || "http://localhost:8787").trim().replace(/\/+$/, "");
+if (!/^https?:\/\/[^/\s]+$/.test(serverUrl)) throw new Error(`SWIFTCUE_SERVER_URL must be an http(s) address with no path, got "${serverUrl}".`);
+/** Plain http is only allowed for this computer, and for the built-in server when it uses http. */
+const builtInHttp = serverUrl.startsWith("http://") ? ` ${serverUrl}` : "";
+
+/**
  * Production only: dev needs Vite's inline hot-reload script, which this policy would block.
  * - wasm-unsafe-eval: local Whisper runs on WebAssembly.
  * - connect-src https:/wss:: the user's SwiftCue server, Deepgram, and Hugging Face model downloads.
@@ -16,7 +25,7 @@ const CSP = [
   "worker-src 'self' blob:",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
-  "connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*",
+  `connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*${builtInHttp}`,
 ].join("; ");
 
 function contentSecurityPolicy(): Plugin {
@@ -33,7 +42,7 @@ function contentSecurityPolicy(): Plugin {
 const version = (JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string }).version;
 
 export default defineConfig({
-  define: { __SWIFTCUE_VERSION__: JSON.stringify(version) },
+  define: { __SWIFTCUE_VERSION__: JSON.stringify(version), __SWIFTCUE_SERVER_URL__: JSON.stringify(serverUrl) },
   root: here("./renderer"),
   base: "./",
   plugins: [react(), contentSecurityPolicy()],

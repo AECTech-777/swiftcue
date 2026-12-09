@@ -1,6 +1,6 @@
 {
   "name": "@swiftcue/server",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
   "description": "SwiftCue API: speech-to-text tokens, Claude answers, accounts and plans, Stripe billing, crash reports.",

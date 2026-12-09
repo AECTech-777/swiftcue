@@ -3,9 +3,11 @@
     .\start-server.ps1                 plain server: Deepgram + Claude, no sign-in
     .\start-server.ps1 -Accounts       + sign-in and plans (test database in test-kit\server-data)
     .\start-server.ps1 -Accounts -Stripe   + Stripe test mode (needs STRIPE_* user variables, see the guide)
+    .\start-server.ps1 -Network        reachable from other computers at http://<PublicAddress>:8787.
+                                       Turns accounts on: nobody can use your API keys without signing in.
   Crash reports are always saved to test-kit\server-data\crashes.
 #>
-param([switch]$Accounts, [switch]$Stripe, [int]$Port = 8787, [string]$Repo)
+param([switch]$Accounts, [switch]$Stripe, [switch]$Network, [string]$PublicAddress, [int]$Port = 8787, [string]$Repo)
 if (-not $Repo) {
   # The kit's parent folder when the kit sits inside the repo, otherwise the usual repo location.
   $Repo = @((Join-Path $PSScriptRoot "..\.."), "D:\Development\03-SwiftCue") | Where-Object { Test-Path (Join-Path $_ "apps\desktop\package.json") } | Select-Object -First 1
@@ -23,6 +25,23 @@ foreach ($name in "ANTHROPIC_API_KEY", "DEEPGRAM_API_KEY") {
 $env:PORT = "$Port"
 $env:CRASH_DIR = Join-Path $Data "crashes"
 $env:PUBLIC_URL = "http://localhost:$Port"
+if ($Network) {
+  # Other computers connect here. The server refuses to listen beyond this PC without sign-in.
+  $Accounts = $true
+  if (-not $PublicAddress) { $PublicAddress = $env:SWIFTCUE_PUBLIC_ADDRESS }
+  if (-not $PublicAddress) {
+    # This computer's own address: the first IPv4 address that isn't loopback or link-local.
+    $PublicAddress = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+      Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
+      Select-Object -First 1 -ExpandProperty IPAddress
+  }
+  if (-not $PublicAddress) { throw "Couldn't find this computer's address. Add -PublicAddress, for example: -PublicAddress 203.0.113.10" }
+  $env:HOST = "0.0.0.0"
+  $env:PUBLIC_URL = "http://${PublicAddress}:$Port"
+  Write-Host "Network mode: other computers use $env:PUBLIC_URL (accounts are required)" -ForegroundColor Yellow
+  $rule = Get-NetFirewallRule -DisplayName "SwiftCue server" -ErrorAction SilentlyContinue
+  if (-not $rule) { Write-Warning "Windows Firewall has no 'SwiftCue server' rule yet, so other computers may be blocked. Run open-firewall.bat once (as administrator)." }
+} else { Remove-Item env:HOST -ErrorAction SilentlyContinue }
 if ($Accounts) {
   $env:ACCOUNTS_DB = Join-Path $Data "accounts.db"
   Write-Host "Accounts ON, database: $env:ACCOUNTS_DB"

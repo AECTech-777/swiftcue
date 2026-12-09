@@ -89,7 +89,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
 /** Longest a single usage report may claim: a little over the app's one-minute interval. */
 const MAX_STT_REPORT_SECONDS = 75;
 
-export function createApp(config: ServerConfig, version = "0.5.0") {
+export function createApp(config: ServerConfig, version = "0.5.1") {
   const app = new Hono();
   const tokenLimiter = limiter(config.rateLimitPerMinute);
   const answerLimiter = limiter(config.answerRateLimitPerMinute);

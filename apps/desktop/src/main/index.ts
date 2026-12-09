@@ -3,8 +3,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   APP_COMMANDS,
+  builtInServerUrl,
   clampOpacity,
   readShortcuts,
+  resolveServerUrl,
   type AppCommand,
   type DesktopConfig,
   type OverlayMessage,
@@ -19,6 +21,10 @@ import { Overlay } from "./overlay";
 import { registerShortcuts, unregisterShortcuts } from "./shortcuts";
 import { loadValue, saveValue } from "./store";
 import { Updates } from "./updates";
+
+/** The SwiftCue server this build ships with (SWIFTCUE_SERVER_URL at build time, scripts/esbuild.mjs). */
+declare const __SWIFTCUE_SERVER_URL__: string;
+const BUILT_IN_SERVER_URL = builtInServerUrl(__SWIFTCUE_SERVER_URL__);
 
 /** Set by scripts/dev.mjs. Unset in a packaged build. */
 const DEV_URL = process.env.SWIFTCUE_DEV_URL;
@@ -41,8 +47,8 @@ if (!app.isPackaged && process.env.SWIFTCUE_FAKE_MIC) {
 
 // Crash reports: collected locally by Crashpad; uploaded to the user's SwiftCue server only if they opted in.
 {
-  const saved = loadValue("settings") as { crashReports?: unknown; serverUrl?: unknown } | null;
-  startCrashReporter(saved?.crashReports === true, typeof saved?.serverUrl === "string" ? saved.serverUrl : "http://localhost:8787");
+  const saved = loadValue("settings") as { crashReports?: unknown; serverUrl?: unknown; serverUrlCustom?: unknown } | null;
+  startCrashReporter(saved?.crashReports === true, resolveServerUrl(saved, BUILT_IN_SERVER_URL).serverUrl);
   watchMainErrors();
 }
 

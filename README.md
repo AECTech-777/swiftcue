@@ -70,6 +70,22 @@ Where the interviewer is heard from:
 - **History** (Ctrl+4). Each session is saved on the device as you go: the transcript, every question with the story the cue used and the AI answer, screen solutions, and your delivery. A session ends when you choose **Clear**, after 30 idle minutes, or when SwiftCue closes.
 - **Report.** Each session shows its duration, the number of questions and answers, your pace and fillers, and delivery notes. **Write the debrief** asks the AI for what went well, what to improve, questions to prepare, and a thank-you note. Copy the session as Markdown or download it.
 
+### The SwiftCue server
+
+Each build has a server address built in, so a fresh install works without setup. Set it when building the installer:
+
+```powershell
+$env:SWIFTCUE_SERVER_URL = "https://swiftcue.example.com"   # or http://<this computer's address>:8787 for testing
+npm run dist
+```
+
+Without it, builds use a server on the same computer (`http://localhost:8787`). The desktop app's security policy allows plain http only for that computer and for the built-in address; any other server needs https.
+
+- **Status in the sidebar** (cloud mode): green **Server online**, amber when something needs attention (sign in, or a key missing on the server), red **Server offline** with **Retry**. SwiftCue checks at start-up, every 30 seconds, when its window gets focus and when the network comes back; while offline it retries after 5, 10, 20, then every 30 seconds.
+- **Notices** appear inside SwiftCue's window when the connection drops and when it comes back. Windows notifications aren't used, because they would show in a screen share.
+- **Your own server:** Settings → Advanced (collapsed) holds the address, with **Use the built-in server** to go back. Settings saved by older versions move to the built-in server; an address someone typed is kept.
+- **Serving other computers:** start the server with `HOST=0.0.0.0` and accounts on (the test kit's `start-server-network.bat` does both), and open TCP 8787 in the firewall (`open-firewall.bat`). Use https before real users: over plain http, passwords and tokens cross the network unencrypted.
+
 ### Accounts and plans
 
 Without accounts, the server is for one person: anyone who can reach it uses your API keys. Set `ACCOUNTS_DB` to require sign-in and meter use per plan.

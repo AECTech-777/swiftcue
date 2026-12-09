@@ -16,3 +16,4 @@ export {
 } from "./platform";
 export { OverlayApp, type OverlayBridge } from "./overlay/OverlayApp";
 export { grabFrame, shareScreenCapture } from "./solve/shareCapture";
+export { builtInServerUrl } from "@swiftcue/shared";

@@ -305,6 +305,9 @@ async function cloudScenario() {
     );
     record("cloud: token via SwiftCue server, bearer auth on socket", s.grants >= 1 && s.protocols[0] === "bearer,jwt-test-token", `${s.grants} grant(s)`);
     record("cloud: stream closed cleanly on stop", s.closeStreams >= 1);
+    const online = await page.waitFor(`document.querySelector('[data-testid=server-status]')?.dataset.tone === 'ok'`, 10_000);
+    const statusText = await page.eval<string>(`document.querySelector('[data-testid=server-status]')?.innerText ?? 'none'`);
+    record("server status: the sidebar shows the server online and ready", online && /Server online/.test(statusText), statusText.replace(/\n/g, " · "));
     const errors = logs().split(/\r?\n/).filter((l) => /Uncaught|Content Security Policy|Refused/i.test(l));
     record("cloud: no renderer errors or CSP violations", errors.length === 0, errors.slice(0, 2).join(" | "));
   } finally {
@@ -324,6 +327,24 @@ async function cloudDownScenario() {
     const text = shown ? await page.eval<string>(`document.querySelector('[data-testid=session-error]').innerText`) : "";
     record("cloud: a stopped server shows a clear error", shown && /could not be reached/.test(text), text.split("\n")[0]);
     await page.screenshot("4-session-error");
+
+    // The sidebar says the server is offline, offers Retry, and a notice says what is paused.
+    const offline = await page.waitFor(`document.querySelector('[data-testid=server-status]')?.dataset.tone === 'error'`, 10_000);
+    const retry = await page.eval<boolean>(`[...document.querySelectorAll('[data-testid=server-status] button')].some((b) => b.textContent.includes('Retry'))`);
+    const lost = await page.eval<string>(`document.querySelector('[data-testid=server-notice]')?.innerText ?? ''`);
+    record("server status: offline with Retry, and a notice that cloud features are paused", offline && retry && /paused/.test(lost), lost.split("\n")[0]);
+
+    // The server comes up: Retry finds it, and a notice says it is back.
+    const server = serve({ fetch: createApp({ ...configFromEnv({}), deepgramApiKey: "e2e-key" }).fetch, hostname: "127.0.0.1", port: 8799 });
+    try {
+      await page.eval(`[...document.querySelectorAll('[data-testid=server-status] button')].find((b) => b.textContent.includes('Retry')).click()`);
+      const back = await page.waitFor(`document.querySelector('[data-testid=server-status]')?.dataset.tone !== 'error'`, 10_000);
+      const again = await page.eval<string>(`document.querySelector('[data-testid=server-notice]')?.innerText ?? ''`);
+      record("server status: Retry reconnects, with a notice that the server is back", back && /again/.test(again), again.split("\n")[0]);
+      await page.screenshot("4-server-back");
+    } finally {
+      server.close();
+    }
   } finally {
     page.close();
     await quit(proc);
@@ -855,8 +876,9 @@ async function historyScenario() {
     await page.screenshot("17-history-dark");
     await page.screenshot("17-history-light", false);
 
-    await page.eval(`location.reload()`);
-    await page.waitFor(`document.querySelector(".shell")`, 10_000);
+    // Mark the old page, so the wait below can't match it before the reload replaces it.
+    await page.eval(`window.__beforeReload = true; location.reload()`);
+    await page.waitFor(`!window.__beforeReload && document.querySelector(".shell")`, 10_000);
     await goTo(page, "4");
     const kept = await page.waitFor(`/What to improve/i.test(document.querySelector('[data-testid=debrief-text]')?.innerText ?? '')`, 5000);
     record("history: sessions and the debrief are kept after a restart", kept);

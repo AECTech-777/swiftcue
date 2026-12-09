@@ -8,7 +8,7 @@ npm test
 npm run e2e
 ```
 
-**Unit tests (78):**
+**Unit tests (81):**
 
 - Engine (19): question detection, story matching, the confirm rules, the "Do not claim" guard, follow-ups, speech checks, and no network calls. Pace from the transcriber's timestamps, and the session coaching summary.
 - Audio and transcription (9):
@@ -30,6 +30,7 @@ npm run e2e
   - Stored sessions are validated, newest first, and capped. The title, coaching and Markdown export are checked.
   - Sign-up from the app, after which every cloud request carries the token.
   - Deepgram's word timestamps become speech timing, and streamed seconds are reported to the server, which stops listening at the plan limit.
+- Server address and status in the app (3): the built-in server replaces the old default but never an address the user chose; addresses are checked; the status line says what works and what to do.
 - Server (26):
   - Accounts: scrypt password hashes, revocable tokens, clear errors for a taken email, a short password or a wrong password. Cloud routes need sign-in.
   - Metering: an answer counts at its first words, so a cancelled one is free. Credits take over after the allowance, then a 402. Transcription reports are capped, and the allowance resets each month.
@@ -48,6 +49,7 @@ npm run e2e
 | `history` | A spoken question and a spoken answer (room microphone). The live delivery line shows pace from Deepgram's timestamps and the filler. Clear saves the session. History shows 2 questions, 1 answer, pace, fillers, delivery notes and the story per question. The AI debrief streams with the transcript and measured delivery, and the session and debrief survive a restart. Delete asks twice. |
 | `account` | A server with accounts refuses cloud AI until sign-in, and says so. You create an account in Settings, and the token is stored DPAPI-encrypted. Answers work and count against Free. A signed Stripe webhook upgrades the plan to Pro. You stay signed in after a restart. At the limit, the answer card says how to continue. Crash reports: nothing is sent before consent; after it, a JavaScript error and a real renderer crash (minidump) reach the server. |
 | `updates` | Against a local update feed: version 0.5.1 is found, downloaded and verified (sha512). The sidebar and Settings offer **Restart to install**. |
+| `cloud` (server status) | The sidebar shows **Server online**. With the server stopped: **Server offline**, **Retry**, and a notice that cloud features are paused. Retry finds the restarted server, with a "connected again" notice. |
 | `overlay` | All five global shortcuts register with Windows. The overlay opens as its own window with capture protection on, and mirrors the cue and AI answer. Its capture button takes a real screenshot (not blank, at most 1920 px) that the solver answers in the overlay and the dashboard. A dragged region sends only that part. A separate app capturing the screen sees none of the overlay while it is protected, and sees it once protection is off. Click-through, opacity synced to Settings, and Ctrl+Shift+Space pressed through Windows hides and shows it. |
 | `ui` | Keyboard navigation, Settings switches, a typed coding question shows the code pane |
 | `cloud` | Mic audio streamed as 16-bit PCM, an early cue while the question is still arriving, the final cue, the "Do not claim" warning. The AI answer streams from Claude through the server, starts early, is grounded in the resume and story, and shows time to first words. Also a clean close, and a clear error when the server is down. |
@@ -76,7 +78,7 @@ Run `npm run server` (with `DEEPGRAM_API_KEY` set) and `npm run dev`, or use `np
    - The claim is "I held the release until we fixed the retry bug."
    - The number shows `2.0% to 1.3%`.
    - **Do not claim: missed deadline** is shown.
-4. **A real call (cloud).** In Settings choose Cloud, set the server address, and choose **Test**; it says cloud transcription is ready. Interviewer = **Call audio**. Start listening and play a video of someone asking an interview question.
+4. **A real call (cloud).** In Settings choose Cloud. The sidebar's server line turns green: **Server online**. Interviewer = **Call audio**. Start listening and play a video of someone asking an interview question.
 
    Expected:
    - The **Interviewer** meter moves.

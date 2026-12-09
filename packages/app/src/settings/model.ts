@@ -4,7 +4,9 @@ import {
   CODE_LANGUAGES,
   DEFAULT_CLOUD_MODEL,
   DEFAULT_SHORTCUTS,
+  LEGACY_SERVER_URL,
   readShortcuts,
+  resolveServerUrl,
   type ShortcutAction,
 } from "@swiftcue/shared";
 
@@ -17,8 +19,10 @@ export type LocalModel = "tiny.en" | "base.en";
 export interface AppSettings {
   alwaysOnTop: boolean;
   mode: Mode;
-  /** SwiftCue server that issues cloud speech-to-text tokens. */
+  /** The SwiftCue server in use: the build's built-in server, or the user's own (Settings → Advanced). */
   serverUrl: string;
+  /** True when the user chose the server address; false follows the built-in server. */
+  serverUrlCustom: boolean;
   localModel: LocalModel;
   interviewerSource: InterviewerSource;
   /** Also transcribe the user's microphone, for speech coaching. */
@@ -50,7 +54,8 @@ export interface AppSettings {
 export const DEFAULT_SETTINGS: AppSettings = {
   alwaysOnTop: false,
   mode: "cloud",
-  serverUrl: "http://localhost:8787",
+  serverUrl: LEGACY_SERVER_URL,
+  serverUrlCustom: false,
   localModel: "base.en",
   interviewerSource: "system",
   captureMic: true,
@@ -67,13 +72,16 @@ export const DEFAULT_SETTINGS: AppSettings = {
   crashReports: false,
 };
 
-export function readSettings(raw: unknown): AppSettings {
+/** Validates saved settings. builtInServer is the address this build ships with. */
+export function readSettings(raw: unknown, builtInServer: string = LEGACY_SERVER_URL): AppSettings {
   const v = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const d = DEFAULT_SETTINGS;
+  const server = resolveServerUrl(v, builtInServer);
   return {
     alwaysOnTop: typeof v.alwaysOnTop === "boolean" ? v.alwaysOnTop : d.alwaysOnTop,
     mode: v.mode === "cloud" || v.mode === "local" ? v.mode : d.mode,
-    serverUrl: typeof v.serverUrl === "string" && isHttpUrl(v.serverUrl) ? v.serverUrl : d.serverUrl,
+    serverUrl: server.serverUrl,
+    serverUrlCustom: server.custom,
     localModel: v.localModel === "tiny.en" || v.localModel === "base.en" ? v.localModel : d.localModel,
     interviewerSource:
       v.interviewerSource === "system" || v.interviewerSource === "microphone" ? v.interviewerSource : d.interviewerSource,

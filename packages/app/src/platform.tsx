@@ -33,6 +33,8 @@ export interface Platform {
   overlay: OverlayHost | null;
   /** The app's version, e.g. "0.5.0". */
   version: string;
+  /** The SwiftCue server this build ships with (SWIFTCUE_SERVER_URL at build time). */
+  serverUrl: string;
   /** Self-updating. Null when the host updates some other way (the web app deploys new builds). */
   updates: UpdateHost | null;
 }

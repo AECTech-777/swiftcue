@@ -1,7 +1,9 @@
-import { localStorageStore, shareScreenCapture, type Platform } from "@swiftcue/app";
+import { builtInServerUrl, localStorageStore, shareScreenCapture, type Platform } from "@swiftcue/app";
 
 /** Set at build time from apps/web/package.json (vite.config.ts). */
 declare const __SWIFTCUE_VERSION__: string;
+/** The built-in SwiftCue server, from SWIFTCUE_SERVER_URL at build time (vite.config.ts). */
+declare const __SWIFTCUE_SERVER_URL__: string;
 
 /**
  * The browser host. Stories stay in this browser's storage.
@@ -18,6 +20,7 @@ export function webPlatform(): Platform {
     screen: shareScreenCapture(),
     overlay: null,
     version: __SWIFTCUE_VERSION__,
+    serverUrl: builtInServerUrl(__SWIFTCUE_SERVER_URL__),
     updates: null,
   };
 }

@@ -14,6 +14,8 @@ const shared = {
   format: "cjs",
   sourcemap: true,
   external: ["electron"],
+  // The built-in SwiftCue server (see vite.config.ts), for crash reports before the window opens.
+  define: { __SWIFTCUE_SERVER_URL__: JSON.stringify((process.env.SWIFTCUE_SERVER_URL || "http://localhost:8787").trim().replace(/\/+$/, "")) },
   logLevel: "info",
 };
 
