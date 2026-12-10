@@ -104,6 +104,37 @@ test("cloud transcriber: token from our server, bearer auth, PCM out, transcript
   assert.equal(events.find((event) => event.final)?.text, "tell me about a time you led a team");
 });
 
+test("cloud transcriber reports listening time, not the sum of its channels", async () => {
+  const deepgram = await startMockDeepgram();
+  const reports: number[] = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      if (req.url === "/v1/stt/usage") reports.push((JSON.parse(body) as { seconds: number }).seconds);
+      const reply = req.url === "/v1/stt/usage" ? { remainingSeconds: 1000 } : { token: "jwt-test-token", expiresIn: 30, listenUrl: deepgram.listenUrl };
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(reply));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const t = new DeepgramTranscriber({ serverUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
+  try {
+    await t.start(["interviewer", "you"], { onTranscript: () => undefined, onStatus: () => undefined });
+    // Two seconds on each channel, side by side: two seconds of listening.
+    for (let i = 0; i < 20; i += 1) {
+      t.push("interviewer", tone(100, 0.3));
+      t.push("you", tone(100, 0.3));
+    }
+    await t.stop();
+    await waitFor(() => reports.length > 0);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await deepgram.close();
+  }
+  assert.equal(deepgram.stats.sockets, 2);
+  assert.deepEqual(reports, [2]);
+});
+
 test("cloud transcriber reports a server that is down, and one without a Deepgram key", async () => {
   const down = new DeepgramTranscriber({ serverUrl: "http://127.0.0.1:9" });
   await assert.rejects(down.start(["interviewer"], { onTranscript: () => undefined, onStatus: () => undefined }), /could not be reached/);

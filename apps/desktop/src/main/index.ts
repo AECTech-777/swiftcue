@@ -38,6 +38,12 @@ const PAGE_URL = DEV_URL ?? `${APP_ORIGIN}/index.html`;
 // SWIFTCUE_USER_DATA points automated runs at a throwaway folder instead.
 app.setPath("userData", process.env.SWIFTCUE_USER_DATA || path.join(app.getPath("appData"), "SwiftCue"));
 
+// One SwiftCue per data folder (the lock follows userData, so it must come after setPath).
+// Two would fight over the global shortcuts and overwrite each other's files.
+// Starting SwiftCue again brings the running one to the front instead (see "second-instance").
+const firstInstance = app.requestSingleInstanceLock();
+if (!firstInstance) app.quit();
+
 // Test hook, unpackaged builds only: play a WAV file as the microphone.
 if (!app.isPackaged && process.env.SWIFTCUE_FAKE_MIC) {
   app.commandLine.appendSwitch("use-fake-device-for-media-stream");
@@ -46,7 +52,7 @@ if (!app.isPackaged && process.env.SWIFTCUE_FAKE_MIC) {
 }
 
 // Crash reports: collected locally by Crashpad; uploaded to the user's SwiftCue server only if they opted in.
-{
+if (firstInstance) {
   const saved = loadValue("settings") as { crashReports?: unknown; serverUrl?: unknown; serverUrlCustom?: unknown } | null;
   startCrashReporter(saved?.crashReports === true, resolveServerUrl(saved, BUILT_IN_SERVER_URL).serverUrl);
   watchMainErrors();
@@ -330,7 +336,14 @@ function configureMedia(): void {
   );
 }
 
-app.whenReady().then(() => {
+app.on("second-instance", () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
+
+if (firstInstance) app.whenReady().then(() => {
   serveRenderer();
   configureMedia();
   registerIpc();

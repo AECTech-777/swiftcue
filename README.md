@@ -141,6 +141,7 @@ The server reads these settings:
 | `DEEPGRAM_API_KEY` | none | Turns on cloud transcription. The key never leaves the server. |
 | `ANTHROPIC_API_KEY` | none | Turns on cloud AI answers. The key never leaves the server. |
 | `ANSWER_RATE_LIMIT_PER_MINUTE` | `60` | AI answers and screen solves per client per minute |
+| `TRUST_PROXY` | `0` | How many reverse proxies are in front of the server. Set it to `1` behind Fly.io, Render or a single nginx, so rate limits use each client's address from `X-Forwarded-For` instead of the proxy's. Leave it at `0` when clients connect directly: a client could otherwise fake the header. |
 | `HOST` / `PORT` | `127.0.0.1` / `8787` | It refuses to listen beyond localhost without `ACCOUNTS_DB` or `SWIFTCUE_CLIENT_KEY`. |
 | `SWIFTCUE_CLIENT_KEY` | none | Without accounts: makes clients send `Authorization: Bearer <key>`. |
 | `ACCOUNTS_DB` | none | SQLite file, e.g. `data/swiftcue.db`. Turns on sign-in and plans. |

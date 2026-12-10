@@ -84,6 +84,8 @@ export interface DeepgramOptions {
   serverUrl: string;
   fetch?: typeof fetch;
   WebSocket?: typeof WebSocket;
+  /** How often streamed time is reported to the server. Tests shorten it. */
+  usageReportMs?: number;
 }
 
 const MAX_QUEUED_FRAMES = 50; // 5 s of audio while connecting
@@ -102,8 +104,11 @@ export class DeepgramTranscriber implements Transcriber {
   private handlers: TranscriberHandlers | null = null;
   private keepAlive: ReturnType<typeof setInterval> | null = null;
   private usageTimer: ReturnType<typeof setInterval> | null = null;
-  /** Audio sent since the last usage report, in samples (16 kHz), across all channels. */
-  private unreported = 0;
+  /**
+   * Audio sent since the last usage report, in samples (16 kHz), per channel.
+   * Plans meter listening time, so two channels streaming for a minute report one minute.
+   */
+  private unreported = new Map<Channel, number>();
   private stopping = false;
 
   constructor(private readonly options: DeepgramOptions) {
@@ -123,7 +128,7 @@ export class DeepgramTranscriber implements Transcriber {
         if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: "KeepAlive" }));
       }
     }, KEEPALIVE_MS);
-    this.usageTimer = setInterval(() => void this.reportUsage(), USAGE_REPORT_MS);
+    this.usageTimer = setInterval(() => void this.reportUsage(), this.options.usageReportMs ?? USAGE_REPORT_MS);
     handlers.onStatus({ kind: "ready" });
   }
 
@@ -140,7 +145,7 @@ export class DeepgramTranscriber implements Transcriber {
     }
     if (connection.socket.readyState === connection.socket.OPEN) {
       connection.socket.send(pcm);
-      this.unreported += samples.length;
+      this.countSent(channel, samples.length);
     } else {
       connection.queue.push(pcm);
       if (connection.queue.length > MAX_QUEUED_FRAMES) connection.queue.shift();
@@ -204,9 +209,10 @@ export class DeepgramTranscriber implements Transcriber {
    * When the plan's transcription is used up, the server answers 402 and listening stops.
    */
   private async reportUsage(): Promise<void> {
-    const seconds = Math.round(this.unreported / 16000);
+    const longest = Math.max(0, ...this.unreported.values());
+    const seconds = Math.round(longest / 16000);
     if (seconds <= 0) return;
-    this.unreported -= seconds * 16000;
+    for (const [channel, samples] of this.unreported) this.unreported.set(channel, Math.max(0, samples - seconds * 16000));
     const base = this.options.serverUrl.replace(/\/+$/, "");
     try {
       const res = await this.fetchImpl(`${base}/v1/stt/usage`, {
@@ -221,6 +227,10 @@ export class DeepgramTranscriber implements Transcriber {
     } catch {
       // A missed report is not worth interrupting the interview for.
     }
+  }
+
+  private countSent(channel: Channel, samples: number) {
+    this.unreported.set(channel, (this.unreported.get(channel) ?? 0) + samples);
   }
 
   private open(channel: Channel, token: SttTokenResponse, attempts: number): Promise<void> {
@@ -249,7 +259,11 @@ export class DeepgramTranscriber implements Transcriber {
         opened = true;
         clearTimeout(timer);
         connection.attempts = 0;
-        for (const frame of connection.queue.splice(0)) socket.send(frame);
+        for (const frame of connection.queue.splice(0)) {
+          socket.send(frame);
+          // Queued frames are 16-bit PCM: two bytes a sample. They count once sent.
+          this.countSent(channel, frame.byteLength / 2);
+        }
         resolve();
       });
       socket.addEventListener("message", (event: MessageEvent) => {

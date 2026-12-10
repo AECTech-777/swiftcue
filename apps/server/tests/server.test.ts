@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createApp, type ServerConfig } from "../src/app.ts";
+import { configFromEnv, createApp, type ServerConfig } from "../src/app.ts";
 
 function config(overrides: Partial<ServerConfig> = {}): ServerConfig {
   return {
@@ -67,6 +67,31 @@ test("token requests are rate limited", async () => {
   assert.equal((await post(app)).status, 200);
   assert.equal((await post(app)).status, 200);
   assert.equal((await post(app)).status, 429);
+});
+
+test("behind a trusted proxy, each client gets its own limit, and forged addresses don't help", async () => {
+  const app = createApp(config({ rateLimitPerMinute: 2, trustProxyHops: 1 }));
+  const from = (forwarded: string) => post(app, { "X-Forwarded-For": forwarded });
+  assert.equal((await from("203.0.113.1")).status, 200);
+  assert.equal((await from("203.0.113.1")).status, 200);
+  assert.equal((await from("203.0.113.1")).status, 429);
+  assert.equal((await from("203.0.113.2")).status, 200, "another user behind the same proxy is not blocked");
+  // The client put a fake address first; the proxy appended the real one.
+  assert.equal((await from("198.51.100.9, 203.0.113.1")).status, 429, "only the proxy's entry counts");
+});
+
+test("without a trusted proxy, X-Forwarded-For is ignored", async () => {
+  const app = createApp(config({ rateLimitPerMinute: 2 }));
+  assert.equal((await post(app, { "X-Forwarded-For": "203.0.113.1" })).status, 200);
+  assert.equal((await post(app, { "X-Forwarded-For": "203.0.113.2" })).status, 200);
+  assert.equal((await post(app, { "X-Forwarded-For": "203.0.113.3" })).status, 429);
+});
+
+test("TRUST_PROXY is read as a count of proxies", () => {
+  assert.equal(configFromEnv({}).trustProxyHops, 0);
+  assert.equal(configFromEnv({ TRUST_PROXY: "1" }).trustProxyHops, 1);
+  assert.equal(configFromEnv({ TRUST_PROXY: "nonsense" }).trustProxyHops, 0);
+  assert.equal(configFromEnv({ TRUST_PROXY: "-3" }).trustProxyHops, 0);
 });
 
 test("CORS allows only listed origins", async () => {

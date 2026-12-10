@@ -36,6 +36,11 @@ export interface ServerConfig {
   rateLimitPerMinute: number;
   /** AI answers, screen solves and reports allowed per client IP per minute. */
   answerRateLimitPerMinute: number;
+  /**
+   * How many reverse proxies sit in front of the server (TRUST_PROXY). 0: none, use the socket's
+   * address. Behind Fly.io or Render that address is the proxy's, so every user would share one limit.
+   */
+  trustProxyHops?: number;
   tokenTtlSeconds: number;
   fetch: typeof fetch;
   /** One line per answer (model, first-word time, token and cache usage). Null for silence. */
@@ -68,6 +73,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
       .filter(Boolean),
     rateLimitPerMinute: Number(env.RATE_LIMIT_PER_MINUTE) || 30,
     answerRateLimitPerMinute: Number(env.ANSWER_RATE_LIMIT_PER_MINUTE) || 60,
+    trustProxyHops: Math.max(0, Math.floor(Number(env.TRUST_PROXY) || 0)),
     tokenTtlSeconds: 30,
     fetch: globalThis.fetch,
     log: (line) => console.log(`${new Date().toISOString()} ${line}`),
@@ -119,6 +125,8 @@ export function createApp(config: ServerConfig, version = "0.5.1") {
     }),
   );
 
+  const ipOf = (c: Context) => clientIp(c, config.trustProxyHops ?? 0);
+
   const bearer = (c: Context) => /^Bearer (.+)$/.exec(c.req.header("Authorization") ?? "")?.[1] ?? "";
 
   /**
@@ -162,7 +170,7 @@ export function createApp(config: ServerConfig, version = "0.5.1") {
 
   async function authRoute(c: Context, action: "signUp" | "signIn") {
     if (!accounts) return fail(c, 503, "not_configured", "This server has no accounts. Cloud features work without signing in.");
-    if (!authLimiter(clientIp(c))) return fail(c, 429, "rate_limited", "Too many attempts. Wait a minute and try again.");
+    if (!authLimiter(ipOf(c))) return fail(c, 429, "rate_limited", "Too many attempts. Wait a minute and try again.");
     const body = (await c.req.json().catch(() => null)) as { email?: unknown; password?: unknown } | null;
     try {
       const { token, user } = await accounts[action](String(body?.email ?? ""), String(body?.password ?? ""));
@@ -241,7 +249,7 @@ export function createApp(config: ServerConfig, version = "0.5.1") {
   app.post("/v1/stt/token", async (c) => {
     const who = caller(c);
     if (who instanceof Response) return who;
-    if (!tokenLimiter(clientIp(c))) return fail(c, 429, "rate_limited", "Too many token requests. Wait a minute and try again.");
+    if (!tokenLimiter(ipOf(c))) return fail(c, 429, "rate_limited", "Too many token requests. Wait a minute and try again.");
     if (!config.deepgramApiKey) return fail(c, 503, "not_configured", "Cloud transcription is not configured on this server.");
     if (who.user && accounts && !accounts.canUse(who.user, "sttSeconds", 1)) return limitReached(c, "sttSeconds");
     let upstream: Response;
@@ -292,7 +300,7 @@ export function createApp(config: ServerConfig, version = "0.5.1") {
   async function aiRoute<T>(c: Context, kind: UsageKind, parse: (raw: unknown) => T | string) {
     const who = caller(c);
     if (who instanceof Response) return who;
-    if (!answerLimiter(clientIp(c))) return fail(c, 429, "rate_limited", "Too many requests. Wait a minute and try again.");
+    if (!answerLimiter(ipOf(c))) return fail(c, 429, "rate_limited", "Too many requests. Wait a minute and try again.");
     if (!anthropic) return fail(c, 503, "not_configured", "Cloud AI is not configured on this server.");
     const request = parse(await c.req.json().catch(() => null));
     if (typeof request === "string") return fail(c, 400, "bad_request", request);
@@ -325,7 +333,7 @@ export function createApp(config: ServerConfig, version = "0.5.1") {
 
   app.post("/v1/crash", bodyLimit({ maxSize: 16 * 1024 * 1024 }), async (c) => {
     if (!crashes) return c.text("off", 404);
-    if (!crashLimiter(clientIp(c))) return c.text("slow down", 429);
+    if (!crashLimiter(ipOf(c))) return c.text("slow down", 429);
     try {
       const id = await crashes.saveMinidump(c.req.raw);
       log?.(`crash report ${id}`);
@@ -338,7 +346,7 @@ export function createApp(config: ServerConfig, version = "0.5.1") {
 
   app.post("/v1/errors", bodyLimit({ maxSize: 64 * 1024 }), async (c) => {
     if (!crashes) return c.json({ ok: false }, 404);
-    if (!crashLimiter(clientIp(c))) return fail(c, 429, "rate_limited", "Too many reports.");
+    if (!crashLimiter(ipOf(c))) return fail(c, 429, "rate_limited", "Too many reports.");
     const report = parseErrorReport(await c.req.json().catch(() => null));
     if (!report) return fail(c, 400, "bad_request", "Not an error report.");
     const id = crashes.saveError(report);
@@ -351,8 +359,14 @@ export function createApp(config: ServerConfig, version = "0.5.1") {
 
 function limiter(perMinute: number) {
   const hits = new Map<string, { count: number; resetAt: number }>();
+  let nextSweep = 0;
   return (ip: string): boolean => {
     const now = Date.now();
+    // Forget expired windows about once a minute, so addresses seen once don't pile up.
+    if (now >= nextSweep) {
+      for (const [key, value] of hits) if (value.resetAt <= now) hits.delete(key);
+      nextSweep = now + 60_000;
+    }
     const entry = hits.get(ip);
     if (!entry || entry.resetAt <= now) {
       hits.set(ip, { count: 1, resetAt: now + 60_000 });
@@ -363,9 +377,22 @@ function limiter(perMinute: number) {
   };
 }
 
-function clientIp(c: Context): string {
+/**
+ * The caller's address, for rate limits.
+ * - No proxy (proxyHops 0): the socket's address. X-Forwarded-For is ignored, since anyone can send it.
+ * - Behind proxies: each proxy appends the address it received from to X-Forwarded-For, so the
+ *   entry `proxyHops` from the right was written by our own outermost proxy. Entries further left
+ *   came from the client and can be forged.
+ */
+export function clientIp(c: Context, proxyHops = 0): string {
   const incoming = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming;
-  return incoming?.socket?.remoteAddress ?? "unknown";
+  const socket = incoming?.socket?.remoteAddress ?? "unknown";
+  if (proxyHops <= 0) return socket;
+  const forwarded = (c.req.header("X-Forwarded-For") ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return forwarded[forwarded.length - proxyHops] ?? forwarded[0] ?? socket;
 }
 
 function fail(c: Context, status: 400 | 401 | 402 | 409 | 429 | 502 | 503, code: ApiError["code"], error: string) {
