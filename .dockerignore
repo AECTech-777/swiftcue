@@ -1,0 +1,19 @@
+# Only the manifests, packages/shared and apps/server are copied into the image (see
+# apps/server/Dockerfile). This keeps the build context small and secrets out of it.
+.git
+**/node_modules
+**/dist
+**/out
+**/release
+tests
+test-kit
+docs
+**/*.db
+**/*.db-wal
+**/*.db-shm
+apps/server/data
+.env
+.env.*
+*.pem
+*.pfx
+*.p12

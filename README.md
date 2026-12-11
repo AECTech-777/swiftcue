@@ -172,6 +172,39 @@ npm run dist       # also the installer: SwiftCue-Setup-<version>.exe, plus late
 - **Code signing:** builds are unsigned until a certificate is set. Then set `CSC_LINK` (the .pfx file, or its base64) and `CSC_KEY_PASSWORD` before building; never commit them. Unsigned builds make Windows SmartScreen warn on first run.
 - **Icon:** [apps/desktop/build/icon.svg](apps/desktop/build/icon.svg). Run `npx electron scripts/make-icon.cjs` in `apps/desktop` after changing it.
 
+## Deploy the server
+
+The server ships as a container ([apps/server/Dockerfile](apps/server/Dockerfile)). esbuild bundles it into one file, `dist/server.mjs`, so the image holds Node and that file, with no `node_modules`.
+
+```bash
+npm run build -w @swiftcue/server        # apps/server/dist/server.mjs
+node apps/server/scripts/smoke.mjs       # runs the bundle as production does, and checks it
+docker build -f apps/server/Dockerfile -t swiftcue-server .   # from the repository root
+```
+
+- **In the image:** `HOST=0.0.0.0`, `PORT=8787`, `ACCOUNTS_DB=/data/swiftcue.db` and `CRASH_DIR=/data/crashes`. Mount a volume at `/data`, or accounts are lost when the container is replaced.
+- **Runs as an unprivileged user.** It starts as root only long enough to take ownership of `/data` (Fly.io mounts volumes owned by root).
+- **Stops cleanly on SIGTERM.** It stops taking requests, gives answers in progress up to 8 s, and closes the database.
+- **Health check:** `GET /health`, which also reports the server's version.
+
+### Fly.io
+
+[fly.toml](fly.toml) is ready to use. Change `app` and `PUBLIC_URL` to your own app name first. Then:
+
+```bash
+fly apps create <your-app-name>
+fly volumes create swiftcue_data --size 1 --region iad     # the region in fly.toml
+fly secrets set ANTHROPIC_API_KEY=... DEEPGRAM_API_KEY=...
+fly secrets set STRIPE_SECRET_KEY=... STRIPE_WEBHOOK_SECRET=... STRIPE_PRICE_PRO=... STRIPE_PRICE_CREDITS=...
+fly deploy
+```
+
+- **Point the apps at it:** build them with `SWIFTCUE_SERVER_URL=https://<your-app-name>.fly.dev`, and set Stripe's webhook to `https://<your-app-name>.fly.dev/v1/billing/webhook`.
+- **One machine only.** Accounts are one SQLite file on one volume, and rate limits and in-flight quota holds live in that process's memory. A second machine would have its own database. Scale up (`fly scale vm`), not out, until the database moves to a shared one.
+- **Always on.** `fly.toml` keeps the machine running, because a cold start would delay the first live answer.
+- **Backups:** Fly keeps daily volume snapshots (`fly volumes snapshots list`). Copy them somewhere else before real users depend on them.
+- **Other hosts:** the same image runs on Render, Railway or any Docker host. Give it a persistent disk at `/data`, set `TRUST_PROXY` to the number of proxies in front of it, and set `PUBLIC_URL` and `ALLOWED_ORIGINS`.
+
 ## Check
 
 ```bash
@@ -179,6 +212,12 @@ npm run typecheck  # every package
 npm test           # unit tests: engine, audio and transcription, server
 npm run e2e        # builds, then drives the real app with spoken audio
 ```
+
+**CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push to main and every pull request, in two jobs:
+- **Checks:** typecheck, unit tests, the desktop and web builds, and the server bundle with its smoke test.
+- **Server image:** builds the image and runs it on a root-owned volume. It checks health and version, a sign-up written to the volume, that the server isn't running as root, the container health check, and a clean stop on SIGTERM.
+
+The end-to-end suite isn't in CI: it needs a Windows desktop with audio, global shortcuts and screen capture. Run it before each release.
 
 `npm run e2e` plays [tests/e2e/fixtures/question.wav](tests/e2e/fixtures/question.wav) through Chromium's fake microphone. It covers:
 

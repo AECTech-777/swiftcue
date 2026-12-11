@@ -7,6 +7,8 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
+    "build": "node scripts/build.mjs",
+    "serve": "node --enable-source-maps dist/server.mjs",
     "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
@@ -15,5 +17,8 @@
     "@swiftcue/shared": "*",
     "hono": "4.13.18",
     "stripe": "23.1.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }

@@ -1,0 +1,97 @@
+# Runs on every push to main and every pull request.
+# The end-to-end suite (npm run e2e) is not here: it drives real Windows windows, global
+# shortcuts, screen capture and audio loopback, so it runs on a Windows desktop before a release.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck, unit tests and builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: npm
+
+      # Install scripts stay off: the Electron binary isn't needed to typecheck, test or bundle.
+      - name: Install
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build the desktop app and the web app
+        run: npm run build
+
+      - name: Bundle the server and smoke-test the bundle
+        run: |
+          npm run build -w @swiftcue/server
+          node apps/server/scripts/smoke.mjs
+
+  server-image:
+    name: Server image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build
+        run: docker build -f apps/server/Dockerfile -t swiftcue-server:ci .
+
+      - name: Run it on a root-owned volume, as Fly.io mounts them, and stop it with SIGTERM
+        run: |
+          set -euo pipefail
+          data="$(mktemp -d)"
+          sudo chown root:root "$data"
+          sudo chmod 755 "$data"
+          docker run -d --name swiftcue -p 8787:8787 -v "$data:/data" -e ANTHROPIC_API_KEY=sk-ant-ci swiftcue-server:ci
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8787/health > health.json; then break; fi
+            sleep 1
+          done
+          cat health.json
+          grep -q '"accounts":true' health.json
+          grep -q "\"version\":\"$(node -p 'require("./apps/server/package.json").version')\"" health.json
+
+          code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+            -d '{"email":"ci@example.com","password":"ci test password"}' http://127.0.0.1:8787/v1/auth/signup)"
+          echo "sign-up: $code"
+          test "$code" = 200
+          sudo test -f "$data/swiftcue.db"
+
+          uid="$(docker exec swiftcue awk '/^Uid:/ { print $2 }' /proc/1/status)"
+          echo "server runs as uid $uid"
+          test "$uid" = 1000
+
+          for i in $(seq 1 30); do
+            status="$(docker inspect -f '{{.State.Health.Status}}' swiftcue)"
+            if [ "$status" = healthy ]; then break; fi
+            sleep 2
+          done
+          echo "health check: $status"
+          test "$status" = healthy
+
+          docker stop -t 15 swiftcue
+          docker logs swiftcue
+          docker logs swiftcue 2>&1 | grep -q 'SIGTERM: shutting down'
+          test "$(docker inspect -f '{{.State.ExitCode}}' swiftcue)" = 0

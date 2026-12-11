@@ -1,0 +1,51 @@
+# Fly.io deployment for the SwiftCue server. Setup steps: README, "Deploy the server".
+# Fly builds apps/server/Dockerfile from the repository root.
+
+app = "swiftcue-server"        # Change to your own app name (fly apps create <name>), and PUBLIC_URL below.
+primary_region = "iad"         # The region nearest your users: fly platform regions
+
+# The server stops taking requests on SIGTERM and lets answers in progress finish for up to 8 s.
+kill_signal = "SIGTERM"
+kill_timeout = "10s"
+
+[build]
+  dockerfile = "apps/server/Dockerfile"
+
+[env]
+  # HOST, PORT, ACCOUNTS_DB=/data/swiftcue.db and CRASH_DIR=/data/crashes come from the image.
+  TRUST_PROXY = "1"            # Fly's proxy is the one hop in front: rate limits use each user's address.
+  PUBLIC_URL = "https://swiftcue-server.fly.dev"
+  ALLOWED_ORIGINS = "app://swiftcue"   # Add the web app's origin when you host it, comma-separated.
+  # Secrets are set with `fly secrets set`, never here:
+  #   ANTHROPIC_API_KEY, DEEPGRAM_API_KEY
+  #   STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_PRO, STRIPE_PRICE_CREDITS
+
+# Accounts (SQLite) and crash reports. One volume, one machine: see the README before scaling.
+[[mounts]]
+  source = "swiftcue_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  # A live answer can't wait for a cold start, so the machine stays on.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  # Answers stream over held-open connections (server-sent events).
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 200
+    hard_limit = 250
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    path = "/health"
+    timeout = "5s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
