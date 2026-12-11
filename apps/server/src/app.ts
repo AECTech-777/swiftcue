@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import {
   CLOUD_MODELS,
   DEFAULT_CLOUD_MODEL,
+  modelForPlan,
   type ApiError,
   type AuthResponse,
   type HealthResponse,
@@ -14,11 +15,12 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { AccountError, Accounts, type User } from "./accounts";
-import { parseAnswerRequest, streamAnswer } from "./answer";
+import { parseAnswerRequest, streamAnswer, type Metering } from "./answer";
 import { Billing, billingPage, type BillingConfig } from "./billing";
 import { CrashStore, parseErrorReport } from "./crash";
 import { parseReportRequest, streamReport } from "./report";
 import { parseSolveRequest, streamSolve } from "./solve";
+import { SERVER_VERSION } from "./version";
 
 export interface ServerConfig {
   deepgramApiKey: string | null;
@@ -41,6 +43,8 @@ export interface ServerConfig {
    * address. Behind Fly.io or Render that address is the proxy's, so every user would share one limit.
    */
   trustProxyHops?: number;
+  /** New accounts allowed per client address per 24 hours (SIGNUPS_PER_IP_PER_DAY). */
+  signupsPerIpPerDay?: number;
   tokenTtlSeconds: number;
   fetch: typeof fetch;
   /** One line per answer (model, first-word time, token and cache usage). Null for silence. */
@@ -74,6 +78,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     rateLimitPerMinute: Number(env.RATE_LIMIT_PER_MINUTE) || 30,
     answerRateLimitPerMinute: Number(env.ANSWER_RATE_LIMIT_PER_MINUTE) || 60,
     trustProxyHops: Math.max(0, Math.floor(Number(env.TRUST_PROXY) || 0)),
+    signupsPerIpPerDay: Math.floor(Number(env.SIGNUPS_PER_IP_PER_DAY)) || DEFAULT_SIGNUPS_PER_DAY,
     tokenTtlSeconds: 30,
     fetch: globalThis.fetch,
     log: (line) => console.log(`${new Date().toISOString()} ${line}`),
@@ -95,11 +100,15 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
 /** Longest a single usage report may claim: a little over the app's one-minute interval. */
 const MAX_STT_REPORT_SECONDS = 75;
 
-export function createApp(config: ServerConfig, version = "0.5.1") {
+/** New accounts per address per day, unless SIGNUPS_PER_IP_PER_DAY says otherwise. Leaves room for a shared office or campus network. */
+const DEFAULT_SIGNUPS_PER_DAY = 5;
+
+export function createApp(config: ServerConfig, version = SERVER_VERSION) {
   const app = new Hono();
   const tokenLimiter = limiter(config.rateLimitPerMinute);
   const answerLimiter = limiter(config.answerRateLimitPerMinute);
   const authLimiter = limiter(10);
+  const signups = windowCounter(config.signupsPerIpPerDay ?? DEFAULT_SIGNUPS_PER_DAY, 24 * 3600 * 1000);
   const crashLimiter = limiter(10);
   const anthropic = config.anthropicApiKey
     ? new Anthropic({
@@ -171,9 +180,14 @@ export function createApp(config: ServerConfig, version = "0.5.1") {
   async function authRoute(c: Context, action: "signUp" | "signIn") {
     if (!accounts) return fail(c, 503, "not_configured", "This server has no accounts. Cloud features work without signing in.");
     if (!authLimiter(ipOf(c))) return fail(c, 429, "rate_limited", "Too many attempts. Wait a minute and try again.");
+    // Every new account gets the Free allowance, so new accounts per address are capped per day.
+    if (action === "signUp" && signups.full(ipOf(c))) {
+      return fail(c, 429, "rate_limited", "Too many new accounts from this network today. Sign in to an existing account, or try again tomorrow.");
+    }
     const body = (await c.req.json().catch(() => null)) as { email?: unknown; password?: unknown } | null;
     try {
       const { token, user } = await accounts[action](String(body?.email ?? ""), String(body?.password ?? ""));
+      if (action === "signUp") signups.add(ipOf(c));
       const response: AuthResponse = { token, account: accounts.info(user, billing !== null) };
       c.header("Cache-Control", "no-store");
       return c.json(response);
@@ -296,8 +310,8 @@ export function createApp(config: ServerConfig, version = "0.5.1") {
 
   // ---------- AI: answers, screen solves, reports ----------
 
-  /** Shared checks for the AI routes. Returns the request and a usage callback, or a response. */
-  async function aiRoute<T>(c: Context, kind: UsageKind, parse: (raw: unknown) => T | string) {
+  /** Shared checks for the AI routes. Returns the request and its metering, or a response. */
+  async function aiRoute<T extends { model: string }>(c: Context, kind: UsageKind, parse: (raw: unknown) => T | string) {
     const who = caller(c);
     if (who instanceof Response) return who;
     if (!answerLimiter(ipOf(c))) return fail(c, 429, "rate_limited", "Too many requests. Wait a minute and try again.");
@@ -305,28 +319,40 @@ export function createApp(config: ServerConfig, version = "0.5.1") {
     const request = parse(await c.req.json().catch(() => null));
     if (typeof request === "string") return fail(c, 400, "bad_request", request);
     const user = who.user;
-    if (user && accounts && !accounts.canUse(user, kind, 1)) return limitReached(c, kind);
-    // Counted when the first words arrive, not when the request starts.
-    const onText = user && accounts ? () => void accounts.record(user.id, kind, 1) : null;
-    return { client: anthropic, request, onText };
+    if (!user || !accounts) return { client: anthropic, request, metering: null };
+    // The plan decides the model: Free runs on its own model whatever the app asks for.
+    // The stream's "start" event names the model that ran.
+    request.model = modelForPlan(user.plan, request.model);
+    // Hold a unit now, so requests started together can't all pass the check;
+    // it is counted when the first words arrive, and freed if none do.
+    const release = accounts.reserve(user, kind);
+    if (!release) return limitReached(c, kind);
+    const metering: Metering = {
+      onText: () => {
+        accounts.record(user.id, kind, 1);
+        release();
+      },
+      onEnd: release,
+    };
+    return { client: anthropic, request, metering };
   }
 
   app.post("/v1/answer", bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => fail(c, 400, "bad_request", "The request is too large.") }), async (c) => {
     const route = await aiRoute(c, "answer", parseAnswerRequest);
     if (route instanceof Response) return route;
-    return streamAnswer(c, route.client, route.request, log, route.onText);
+    return streamAnswer(c, route.client, route.request, log, route.metering);
   });
 
   app.post("/v1/solve", bodyLimit({ maxSize: 8 * 1024 * 1024, onError: (c) => fail(c, 400, "bad_request", "The screenshot is too large.") }), async (c) => {
     const route = await aiRoute(c, "solve", parseSolveRequest);
     if (route instanceof Response) return route;
-    return streamSolve(c, route.client, route.request, log, route.onText);
+    return streamSolve(c, route.client, route.request, log, route.metering);
   });
 
   app.post("/v1/report", bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => fail(c, 400, "bad_request", "The session is too large.") }), async (c) => {
     const route = await aiRoute(c, "answer", parseReportRequest);
     if (route instanceof Response) return route;
-    return streamReport(c, route.client, route.request, log, route.onText);
+    return streamReport(c, route.client, route.request, log, route.metering);
   });
 
   // ---------- Crash reports (only from users who turned them on) ----------
@@ -357,23 +383,37 @@ export function createApp(config: ServerConfig, version = "0.5.1") {
   return Object.assign(app, { services: { accounts, billing, crashes } });
 }
 
-function limiter(perMinute: number) {
+/** Counts events per address in a fixed window. `full` and `add` are separate, so a caller can count only successes. */
+function windowCounter(max: number, windowMs: number) {
   const hits = new Map<string, { count: number; resetAt: number }>();
   let nextSweep = 0;
-  return (ip: string): boolean => {
-    const now = Date.now();
+  const live = (ip: string, now: number) => {
     // Forget expired windows about once a minute, so addresses seen once don't pile up.
     if (now >= nextSweep) {
       for (const [key, value] of hits) if (value.resetAt <= now) hits.delete(key);
       nextSweep = now + 60_000;
     }
     const entry = hits.get(ip);
-    if (!entry || entry.resetAt <= now) {
-      hits.set(ip, { count: 1, resetAt: now + 60_000 });
-      return true;
-    }
-    entry.count += 1;
-    return entry.count <= perMinute;
+    return entry && entry.resetAt > now ? entry : null;
+  };
+  return {
+    full: (ip: string) => (live(ip, Date.now())?.count ?? 0) >= max,
+    add: (ip: string) => {
+      const now = Date.now();
+      const entry = live(ip, now);
+      if (entry) entry.count += 1;
+      else hits.set(ip, { count: 1, resetAt: now + windowMs });
+    },
+  };
+}
+
+/** Allows `perMinute` requests per address per minute. */
+function limiter(perMinute: number) {
+  const counter = windowCounter(perMinute, 60_000);
+  return (ip: string): boolean => {
+    if (counter.full(ip)) return false;
+    counter.add(ip);
+    return true;
   };
 }
 

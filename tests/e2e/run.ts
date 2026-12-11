@@ -28,6 +28,9 @@ const desktop = path.join(root, "apps/desktop");
 const outDir = path.join(root, "tests/e2e/.output");
 const wav = path.join(root, "tests/e2e/fixtures/question.wav");
 const electron = createRequire(path.join(desktop, "package.json"))("electron") as string;
+/** The version the built app reports, and the "newer" one the update feed offers (next patch). */
+const APP_VERSION = (JSON.parse(fs.readFileSync(path.join(desktop, "package.json"), "utf8")) as { version: string }).version;
+const NEXT_VERSION = APP_VERSION.replace(/(\d+)$/, (patch) => String(Number(patch) + 1));
 const QUESTION_CLAIM = "I held the release until we fixed the retry bug.";
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -937,10 +940,14 @@ async function accountScenario() {
     await page.click("Regenerate");
     const answered = await page.waitFor(`${answerDone} && /work here/.test(${answerText} ?? '')`, 10_000);
     record("account: signed in, the AI answer works", answered);
+    const freeModel = await page.eval<string>(`document.querySelector('[data-testid=answer-card] .tag')?.textContent ?? ''`);
+    record("account: Free answers run on Haiku 5.5, and the answer card says so", freeModel === "Claude Haiku 5.5", freeModel);
     await goTo(page, "5");
     await page.click("Refresh");
     const used = await page.waitFor(`/AI answers\\s*1 \\/ 25/.test(document.querySelector('[data-testid=account-usage]')?.innerText ?? '')`, 5000);
     record("account: usage counts the answer against the Free plan", used);
+    const freeNote = await page.eval<string>(`document.querySelector('[data-testid=model-note]')?.textContent ?? ''`);
+    record("account: Settings says Free uses Haiku and the other models come with Pro", /Free uses Claude Haiku 5\.5/.test(freeNote), freeNote);
 
     // Stripe confirms a Pro subscription (signed webhook, as Stripe would send it).
     const signer = new Stripe("sk_test_e2e");
@@ -957,7 +964,7 @@ async function accountScenario() {
       body: payload,
     });
     await page.click("Refresh");
-    const pro = await page.waitFor(`document.querySelector('[data-testid=account-plan]')?.textContent === 'Pro' && /2,000/.test(document.querySelector('[data-testid=account-usage]')?.innerText ?? '')`, 5000);
+    const pro = await page.waitFor(`document.querySelector('[data-testid=account-plan]')?.textContent === 'Pro' && /\\/ 500\\b/.test(document.querySelector('[data-testid=account-usage]')?.innerText ?? '')`, 5000);
     record("account: after Stripe's webhook the plan shows Pro, with Pro allowances", pro);
     await page.screenshot("19-account-pro");
 
@@ -996,7 +1003,7 @@ async function accountScenario() {
       reports = app.services.crashes!.list();
     }
     record("crash reports: nothing is sent before you turn them on", before === 0);
-    record("crash reports: once on, a JavaScript error reaches your server with version and stack", reports.some((r) => r.message === "e2e error after consent" && r.source === "renderer" && r.version === "0.5.0" && String(r.stack).includes("e2e error")));
+    record("crash reports: once on, a JavaScript error reaches your server with version and stack", reports.some((r) => r.message === "e2e error after consent" && r.source === "renderer" && r.version === APP_VERSION && String(r.stack).includes("e2e error")));
 
     // A native crash: Crashpad writes a minidump and uploads it to the server.
     // A crashed page never answers, so don't wait for a reply.
@@ -1017,16 +1024,17 @@ async function accountScenario() {
   }
 }
 
-/** A local update feed in electron-updater's "generic" format, offering version 0.5.1. */
+/** A local update feed in electron-updater's "generic" format, offering the next patch version. */
 async function startUpdateFeed() {
   const installer = Buffer.from("not a real installer: the e2e run never installs it");
   const sha512 = createHash("sha512").update(installer).digest("base64");
-  const latest = `version: 0.5.1\nfiles:\n  - url: SwiftCue-Setup-0.5.1.exe\n    sha512: ${sha512}\n    size: ${installer.length}\npath: SwiftCue-Setup-0.5.1.exe\nsha512: ${sha512}\nreleaseDate: '2026-11-27T00:00:00.000Z'\n`;
+  const file = `SwiftCue-Setup-${NEXT_VERSION}.exe`;
+  const latest = `version: ${NEXT_VERSION}\nfiles:\n  - url: ${file}\n    sha512: ${sha512}\n    size: ${installer.length}\npath: ${file}\nsha512: ${sha512}\nreleaseDate: '2026-11-27T00:00:00.000Z'\n`;
   const hits: string[] = [];
   const feed = http.createServer((req, res) => {
     hits.push(req.url ?? "");
     if (req.url?.startsWith("/latest.yml")) return void res.writeHead(200, { "Content-Type": "text/yaml" }).end(latest);
-    if (req.url?.startsWith("/SwiftCue-Setup-0.5.1.exe")) return void res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": installer.length }).end(installer);
+    if (req.url?.startsWith(`/${file}`)) return void res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": installer.length }).end(installer);
     res.writeHead(404).end();
   });
   await new Promise<void>((resolve) => feed.listen(0, "127.0.0.1", resolve));
@@ -1041,7 +1049,7 @@ async function updatesScenario() {
     record("updates: a newer version is found, downloaded and checked (sha512)", ready, feed.hits.join(" "));
     await goTo(page, "5");
     const text = await page.eval<string>(`document.querySelector('[data-testid=update-status]')?.textContent ?? ''`);
-    record("updates: Settings offers to restart into 0.5.1", /Version 0\.5\.1 is ready/.test(text), text);
+    record(`updates: Settings offers to restart into ${NEXT_VERSION}`, text.includes(`Version ${NEXT_VERSION} is ready`), text);
     await page.eval(`document.querySelector('[aria-label=About]')?.scrollIntoView({ block: "center" })`);
     await page.screenshot("20-settings-about-update");
   } finally {

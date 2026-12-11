@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { configFromEnv, createApp, type ServerConfig } from "../src/app.ts";
 
@@ -27,6 +28,12 @@ test("health reports whether cloud speech is configured", async () => {
   const off = await (await createApp(config({ deepgramApiKey: null })).request("/health")).json();
   assert.equal(on.stt, true);
   assert.equal(off.stt, false);
+});
+
+test("health reports the version in the server's package.json", async () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+  const health = await (await createApp(config()).request("/health")).json();
+  assert.equal(health.version, pkg.version);
 });
 
 test("token endpoint calls the grant API with the server key and returns a short-lived token", async () => {

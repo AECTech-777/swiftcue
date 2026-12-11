@@ -55,6 +55,8 @@ export class AccountError extends Error {
  */
 export class Accounts {
   private db: DatabaseSync;
+  /** Units held by requests in flight, by "userId:kind". In memory: this server is one process. */
+  private pending = new Map<string, number>();
 
   constructor(
     file: string,
@@ -191,6 +193,27 @@ export class Accounts {
 
   canUse(user: User, kind: UsageKind, units = 1): boolean {
     return this.remaining(user, kind) >= units;
+  }
+
+  /**
+   * Holds one unit of `kind` for a request that has started but not yet counted (it counts at its
+   * first words). Without this, several requests started together would all pass the check and
+   * then all count, past the limit. Returns a release function (safe to call twice), or null when
+   * nothing is left once other in-flight requests are counted.
+   */
+  reserve(user: User, kind: UsageKind): (() => void) | null {
+    const key = `${user.id}:${kind}`;
+    const held = this.pending.get(key) ?? 0;
+    if (this.remaining(this.user(user.id) ?? user, kind) < held + 1) return null;
+    this.pending.set(key, held + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (this.pending.get(key) ?? 1) - 1;
+      if (left > 0) this.pending.set(key, left);
+      else this.pending.delete(key);
+    };
   }
 
   /**

@@ -1,7 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { buildSolveText, CLOUD_MODELS, SOLVE_LIMITS, SOLVE_RULES, type SolveRequest } from "@swiftcue/shared";
 import type { Context } from "hono";
-import { fallbackFor, streamMessages } from "./answer";
+import { fallbackFor, streamMessages, type Metering } from "./answer";
 
 /**
  * Streams a solution to the coding problem in a screenshot.
@@ -13,7 +13,7 @@ export function streamSolve(
   client: Anthropic,
   request: SolveRequest,
   log: ((line: string) => void) | null = null,
-  onText: (() => void) | null = null,
+  metering: Metering | null = null,
 ) {
   return streamMessages(
     c,
@@ -37,7 +37,7 @@ export function streamSolve(
     },
     "solve",
     log,
-    onText,
+    metering,
   );
 }
 

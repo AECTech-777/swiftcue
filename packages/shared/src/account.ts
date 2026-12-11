@@ -4,6 +4,8 @@
  * the app shows.
  */
 
+import { CLOUD_MODELS } from "./answer";
+
 export type PlanId = "free" | "pro";
 
 /** What a request uses up. Transcription is metered in seconds. */
@@ -18,12 +20,34 @@ export interface PlanInfo {
   price: string;
   /** Included every calendar month (UTC). */
   monthly: Allowance;
+  /** Claude models this plan can use. The first is used when another one is asked for. */
+  models: string[];
 }
 
+/**
+ * Sized so a user who uses the whole allowance still costs less than the price
+ * (at Claude Opus 5.5 and Deepgram list prices, December 2026). Credits cover heavier use.
+ */
 export const PLANS: Record<PlanId, PlanInfo> = {
-  free: { id: "free", label: "Free", price: "$0", monthly: { answer: 25, solve: 5, sttSeconds: 30 * 60 } },
-  pro: { id: "pro", label: "Pro", price: "$19 a month", monthly: { answer: 2000, solve: 400, sttSeconds: 30 * 3600 } },
+  free: { id: "free", label: "Free", price: "$0", monthly: { answer: 25, solve: 5, sttSeconds: 30 * 60 }, models: ["claude-haiku-5-5"] },
+  pro: {
+    id: "pro",
+    label: "Pro",
+    price: "$19 a month",
+    monthly: { answer: 500, solve: 50, sttSeconds: 6 * 3600 },
+    models: CLOUD_MODELS.map((model) => model.id),
+  },
 };
+
+/**
+ * The Claude model a request runs on: the one asked for when the plan includes it, otherwise the
+ * plan's own model. Null plan: a server without accounts, where any model goes.
+ */
+export function modelForPlan(plan: PlanId | null, requested: string): string {
+  if (plan === null) return requested;
+  const models = PLANS[plan].models;
+  return models.includes(requested) ? requested : models[0]!;
+}
 
 /** Credits cover use beyond the monthly allowance. */
 export const CREDIT_PACK = { credits: 300, price: "$10" };

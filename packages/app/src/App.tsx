@@ -1,6 +1,6 @@
 import { missingRoutine, type RoutineAnswer, type Story } from "@swiftcue/engine";
-import { CLOUD_MODELS, PLANS, type ShortcutReport } from "@swiftcue/shared";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { CLOUD_MODELS, modelForPlan, PLANS, type ShortcutReport } from "@swiftcue/shared";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAccount } from "./account/useAccount";
 import { installErrorReporter } from "./diagnostics";
 import { DocumentsPage } from "./documents/DocumentsPage";
@@ -154,6 +154,14 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // The plan decides which Claude model runs (Free has its own). The session, history and sidebar
+  // use the model that will actually run; Settings keeps the user's choice for when the plan includes it.
+  const planId = settings.mode === "cloud" && account.signedIn && account.info ? account.info.plan : null;
+  const sessionSettings = useMemo(
+    () => (planId ? { ...settings, cloudModel: modelForPlan(planId, settings.cloudModel) } : settings),
+    [settings, planId],
+  );
+
   if (!loaded) return <p className="boot">Opening your stories…</p>;
 
   const blank = missingRoutine(routine).length;
@@ -231,7 +239,7 @@ export function App() {
                 {settings.mode === "cloud"
                   ? account.server?.accounts && !account.signedIn
                     ? "Sign in to use cloud features"
-                    : `Deepgram · ${settings.aiEnabled ? (CLOUD_MODELS.find((m) => m.id === settings.cloudModel)?.label ?? "Claude") : "AI off"}`
+                    : `Deepgram · ${settings.aiEnabled ? (CLOUD_MODELS.find((m) => m.id === sessionSettings.cloudModel)?.label ?? "Claude") : "AI off"}`
                   : `Whisper · ${settings.aiEnabled ? `Ollama ${settings.ollamaModel}`.trim() : "AI off"}`}
               </span>
             </span>
@@ -244,7 +252,7 @@ export function App() {
         stories={stories}
         routine={routine}
         documents={documents}
-        settings={settings}
+        settings={sessionSettings}
         onListening={setListening}
         onOpenSettings={() => setPage("settings")}
         onSettings={updateSettings}
@@ -257,7 +265,7 @@ export function App() {
         <DocumentsPage documents={documents} stories={stories} routine={routine} onChange={setDocuments} />
       </section>
       <section className="page" hidden={page !== "history"} aria-label="History">
-        <HistoryPage sessions={sessions} settings={settings} onChange={saveSession} onDelete={deleteSession} onOpenSettings={() => setPage("settings")} />
+        <HistoryPage sessions={sessions} settings={sessionSettings} onChange={saveSession} onDelete={deleteSession} onOpenSettings={() => setPage("settings")} />
       </section>
       <section className="page" hidden={page !== "settings"} aria-label="Settings">
         <SettingsPage

@@ -1,7 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { buildReportMessage, CLOUD_MODELS, REPORT_LIMITS, REPORT_RULES, type ReportRequest, type TranscriptTurn } from "@swiftcue/shared";
 import type { Context } from "hono";
-import { fallbackFor, streamMessages } from "./answer";
+import { fallbackFor, streamMessages, type Metering } from "./answer";
 
 /** Streams the after-interview debrief. Not time-critical, so "medium" effort. */
 export function streamReport(
@@ -9,7 +9,7 @@ export function streamReport(
   client: Anthropic,
   request: ReportRequest,
   log: ((line: string) => void) | null = null,
-  onText: (() => void) | null = null,
+  metering: Metering | null = null,
 ) {
   return streamMessages(
     c,
@@ -24,7 +24,7 @@ export function streamReport(
     },
     "report",
     log,
-    onText,
+    metering,
   );
 }
 

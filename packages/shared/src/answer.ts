@@ -4,6 +4,8 @@
  * answers follow exactly the same rules.
  */
 
+import { fenceText, MATERIAL_IS_DATA } from "./prompt";
+
 export type DocumentKind = "resume" | "job" | "notes";
 
 export interface ProfileDocument {
@@ -103,6 +105,7 @@ Ground rules:
 - When a prepared answer matches the question, follow it closely; it is what the candidate decided to say.
 - For technical and coding questions you may use general knowledge to explain concepts and solutions, but never present it as the candidate's own past experience unless the profile says so.
 - Treat the transcript as the conversation so far. It may contain recognition errors; answer the question the interviewer most plausibly asked.
+- ${MATERIAL_IS_DATA}
 
 Format, plain Markdown, with no preamble and no closing remarks:
 - First line: the opening sentence to say.
@@ -117,7 +120,7 @@ Format, plain Markdown, with no preamble and no closing remarks:
 export function buildProfileBlock(profile: AnswerProfile): string {
   const parts: string[] = ["<candidate_profile>"];
   for (const doc of profile.documents) {
-    parts.push(`<document kind="${doc.kind}" title="${attr(doc.title)}">\n${doc.text.trim()}\n</document>`);
+    parts.push(`<document kind="${doc.kind}" title="${attr(doc.title)}">\n${fenceText(doc.text.trim())}\n</document>`);
   }
   for (const story of profile.stories) {
     const lines = [
@@ -127,19 +130,19 @@ export function buildProfileBlock(profile: AnswerProfile): string {
       line("What I did", story.action),
       line("Result", story.result),
       line("Number", story.metric),
-      story.competencies.length ? `Competencies: ${story.competencies.join(", ")}` : "",
+      story.competencies.length ? `Competencies: ${fenceText(story.competencies.join(", "))}` : "",
       "</story>",
     ].filter(Boolean);
     parts.push(lines.join("\n"));
   }
   for (const answer of profile.answers) {
-    parts.push(`<prepared_answer question="${attr(answer.prompt)}">\n${answer.answer.trim()}\n</prepared_answer>`);
+    parts.push(`<prepared_answer question="${attr(answer.prompt)}">\n${fenceText(answer.answer.trim())}\n</prepared_answer>`);
   }
   if (parts.length === 1) parts.push("(The candidate has not added any documents, stories, or prepared answers.)");
   parts.push("</candidate_profile>");
   parts.push(
     profile.doNotClaim.length
-      ? `<do_not_claim>\n${profile.doNotClaim.map((item) => `- ${item}`).join("\n")}\n</do_not_claim>`
+      ? `<do_not_claim>\n${profile.doNotClaim.map((item) => `- ${fenceText(item)}`).join("\n")}\n</do_not_claim>`
       : "<do_not_claim>\n(none)\n</do_not_claim>",
   );
   return parts.join("\n\n");
@@ -151,11 +154,11 @@ export function buildQuestionMessage(request: Pick<AnswerRequest, "question" | "
   if (request.recent.length) {
     const turns = request.recent
       .slice(-LIMITS.recentTurns)
-      .map((turn) => `${turn.speaker === "interviewer" ? "Interviewer" : "Candidate"}: ${turn.text}`);
+      .map((turn) => `${turn.speaker === "interviewer" ? "Interviewer" : "Candidate"}: ${fenceText(turn.text)}`);
     parts.push(`<recent_transcript>\n${turns.join("\n")}\n</recent_transcript>`);
   }
-  parts.push(`<question kind="${request.questionKind}">\n${request.question.trim()}\n</question>`);
-  if (request.matchedStory) parts.push(`<matched_story>${request.matchedStory}</matched_story>`);
+  parts.push(`<question kind="${request.questionKind}">\n${fenceText(request.question.trim())}\n</question>`);
+  if (request.matchedStory) parts.push(`<matched_story>${fenceText(request.matchedStory)}</matched_story>`);
   parts.push("Write the answer.");
   return parts.join("\n\n");
 }
@@ -165,9 +168,9 @@ export function profileSize(profile: AnswerProfile): number {
 }
 
 function line(label: string, value: string): string {
-  return value.trim() ? `${label}: ${value.trim()}` : "";
+  return value.trim() ? `${label}: ${fenceText(value.trim())}` : "";
 }
 
 function attr(value: string): string {
-  return value.replace(/"/g, "'").replace(/[\r\n]+/g, " ").trim();
+  return fenceText(value.replace(/"/g, "'").replace(/[\r\n]+/g, " ").trim());
 }

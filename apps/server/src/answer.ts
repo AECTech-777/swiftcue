@@ -28,7 +28,7 @@ export function streamAnswer(
   client: Anthropic,
   request: AnswerRequest,
   log: ((line: string) => void) | null = null,
-  onText: (() => void) | null = null,
+  metering: Metering | null = null,
 ) {
   return streamMessages(
     c,
@@ -46,7 +46,7 @@ export function streamAnswer(
     },
     "answer",
     log,
-    onText,
+    metering,
   );
 }
 
@@ -58,28 +58,34 @@ export function fallbackFor(model: string) {
 }
 
 /**
- * Runs one streaming Messages request and relays it to the app as AnswerEvents.
- * onText runs once, when the first text arrives: that is when a request counts toward the plan,
- * so an answer cancelled before it said anything costs the user nothing.
+ * How one AI request counts toward the user's plan.
+ * - onText runs once, when the first text arrives: that is when a request counts, so an answer
+ *   cancelled before it said anything costs the user nothing.
+ * - onEnd runs once when the stream ends, however it ends, to free the request's reservation.
  */
+export interface Metering {
+  onText(): void;
+  onEnd(): void;
+}
+
+/** Runs one streaming Messages request and relays it to the app as AnswerEvents. */
 export function streamMessages(
   c: Context,
   client: Anthropic,
   params: StreamParams,
   label: string,
   log: ((line: string) => void) | null,
-  onText: (() => void) | null = null,
+  metering: Metering | null = null,
 ) {
   const started = performance.now();
   return streamSSE(c, async (sse) => {
     const send = (event: AnswerEvent) => sse.writeSSE({ data: JSON.stringify(event) });
-    const stream = client.beta.messages.stream(params);
-    // The app stops reading when the question changes: stop paying for that answer too.
-    sse.onAbort(() => stream.abort());
-
     let ttftMs: number | null = null;
     let thinking = false;
     try {
+      const stream = client.beta.messages.stream(params);
+      // The app stops reading when the question changes: stop paying for that answer too.
+      sse.onAbort(() => stream.abort());
       await send({ type: "start", model: params.model });
       for await (const event of stream) {
         if (event.type === "content_block_start" && event.content_block.type === "thinking" && !thinking) {
@@ -88,7 +94,7 @@ export function streamMessages(
         } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
           if (ttftMs === null) {
             ttftMs = Math.round(performance.now() - started);
-            onText?.();
+            metering?.onText();
           }
           await send({ type: "delta", text: event.delta.text });
         }
@@ -115,6 +121,9 @@ export function streamMessages(
       if (error instanceof Anthropic.APIUserAbortError) return;
       log?.(`${label} failed: ${error instanceof Error ? error.message : String(error)}`);
       await send({ type: "error", message: describe(error) });
+    } finally {
+      // However the stream ended (finished, failed, or the app hung up), free its reservation.
+      metering?.onEnd();
     }
   });
 }

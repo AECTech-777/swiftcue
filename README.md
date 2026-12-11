@@ -92,10 +92,13 @@ Without accounts, the server is for one person: anyone who can reach it uses you
 
 | | Free | Pro |
 | --- | --- | --- |
-| AI answers a month | 25 | 2,000 |
-| Screen solves a month | 5 | 400 |
-| Cloud transcription a month | 30 min | 30 h |
+| AI answers a month | 25 | 500 |
+| Screen solves a month | 5 | 50 |
+| Cloud transcription a month | 30 min | 6 h |
+| Claude model | Haiku 5.5 | Opus 5.5, Sonnet 5.5 or Haiku 5.5 |
 
+- **Sized to cost less than the price.** At Claude Opus 5.5 and Deepgram list prices (December 2026), a Pro user who uses the whole allowance costs about $17.50 a month, against $19 less Stripe's fee. A Free account costs at most about $0.50, mostly transcription. Re-check when prices change.
+- **Models:** the server runs Free requests on Haiku 5.5, whatever model the app asks for, and the stream reports the model that ran. Settings shows the other models as Pro. Without accounts, any model can be used.
 - **Credits** cover use beyond the plan: 1 per answer, 5 per solve, 1 per minute of transcription. A pack is 300 credits.
 - Prices and allowances live in [packages/shared/src/account.ts](packages/shared/src/account.ts). The prices shown are placeholders until you create the matching Stripe prices.
 - **Sign-in:** email and password. Passwords are stored as scrypt hashes, and sign-in tokens are stored only as hashes. On Windows, the app keeps its token encrypted with the system's DPAPI.
@@ -142,6 +145,7 @@ The server reads these settings:
 | `ANTHROPIC_API_KEY` | none | Turns on cloud AI answers. The key never leaves the server. |
 | `ANSWER_RATE_LIMIT_PER_MINUTE` | `60` | AI answers and screen solves per client per minute |
 | `TRUST_PROXY` | `0` | How many reverse proxies are in front of the server. Set it to `1` behind Fly.io, Render or a single nginx, so rate limits use each client's address from `X-Forwarded-For` instead of the proxy's. Leave it at `0` when clients connect directly: a client could otherwise fake the header. |
+| `SIGNUPS_PER_IP_PER_DAY` | `5` | New accounts allowed per client address per day (with accounts on). Failed sign-ups don't count. Each account gets the Free allowance, so this stops one person minting accounts in a loop. Raise it if many users share one network. |
 | `HOST` / `PORT` | `127.0.0.1` / `8787` | It refuses to listen beyond localhost without `ACCOUNTS_DB` or `SWIFTCUE_CLIENT_KEY`. |
 | `SWIFTCUE_CLIENT_KEY` | none | Without accounts: makes clients send `Authorization: Bearer <key>`. |
 | `ACCOUNTS_DB` | none | SQLite file, e.g. `data/swiftcue.db`. Turns on sign-in and plans. |

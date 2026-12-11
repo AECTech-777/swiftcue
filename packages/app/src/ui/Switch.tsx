@@ -32,7 +32,7 @@ export function Segmented<T extends string>({
   disabled,
 }: {
   value: T;
-  options: Array<{ value: T; label: string; icon?: ReactNode }>;
+  options: Array<{ value: T; label: string; icon?: ReactNode; disabled?: boolean; title?: string }>;
   onChange: (next: T) => void;
   label: string;
   disabled?: boolean;
@@ -44,7 +44,8 @@ export function Segmented<T extends string>({
           key={option.value}
           type="button"
           aria-pressed={option.value === value}
-          disabled={disabled}
+          disabled={disabled || option.disabled}
+          title={option.title}
           onClick={() => onChange(option.value)}
         >
           {option.icon}

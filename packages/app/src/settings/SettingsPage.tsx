@@ -1,4 +1,4 @@
-import { CLOUD_MODELS, CODE_LANGUAGES, type ShortcutReport } from "@swiftcue/shared";
+import { CLOUD_MODELS, CODE_LANGUAGES, modelForPlan, PLANS, type ShortcutReport } from "@swiftcue/shared";
 import { listOllamaModels } from "../answer/providers";
 import { useEffect, useState } from "react";
 import { usePlatform } from "../platform";
@@ -35,6 +35,11 @@ export function SettingsPage({
   onServerCheck?: () => void;
 }) {
   const platform = usePlatform();
+  // Signed in: the plan decides which Claude models can run. The saved choice is kept for an upgrade.
+  const planId = account?.signedIn && account.info ? account.info.plan : null;
+  const runModel = modelForPlan(planId, settings.cloudModel);
+  const runLabel = CLOUD_MODELS.find((m) => m.id === runModel)?.label ?? "Claude";
+  const proOnly = planId !== null && planId !== "pro" && PLANS[planId].models.length < CLOUD_MODELS.length;
   const [model, setModel] = useState<{ state: "idle" | "loading" | "ready" | "error"; progress: number | null; text: string }>({
     state: "idle",
     progress: null,
@@ -204,15 +209,27 @@ export function SettingsPage({
               <div className="setting-row">
                 <div className="label">
                   <strong>Claude model</strong>
-                  <span>{CLOUD_MODELS.find((model) => model.id === settings.cloudModel)?.note ?? ""}. Uses your SwiftCue server's Anthropic key.</span>
+                  <span data-testid="model-note">
+                    {proOnly
+                      ? `${PLANS[planId!].label} uses ${runLabel}. The other models come with Pro.`
+                      : `${CLOUD_MODELS.find((m) => m.id === runModel)?.note ?? ""}. Uses your SwiftCue server's Anthropic key.`}
+                  </span>
                 </div>
                 <div className="control">
                   <Segmented
                     label="Claude model"
-                    value={settings.cloudModel}
+                    value={runModel}
                     disabled={!settings.aiEnabled}
                     onChange={(cloudModel) => onChange({ cloudModel })}
-                    options={CLOUD_MODELS.map((model) => ({ value: model.id, label: model.label.replace("Claude ", "") }))}
+                    options={CLOUD_MODELS.map((m) => {
+                      const locked = planId !== null && !PLANS[planId].models.includes(m.id);
+                      return {
+                        value: m.id,
+                        label: `${m.label.replace("Claude ", "")}${locked ? " · Pro" : ""}`,
+                        disabled: locked,
+                        title: locked ? "Comes with Pro" : undefined,
+                      };
+                    })}
                   />
                 </div>
               </div>
@@ -308,7 +325,7 @@ export function SettingsPage({
                 <div className="label">
                   <strong>Model</strong>
                   <span>
-                    {CLOUD_MODELS.find((model) => model.id === settings.cloudModel)?.label ?? "Claude"}, the same as AI answers. It reasons before it
+                    {runLabel}, the same as AI answers. It reasons before it
                     writes, so the first words take a few seconds.
                   </span>
                 </div>

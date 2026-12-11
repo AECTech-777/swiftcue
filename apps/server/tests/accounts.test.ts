@@ -108,6 +108,19 @@ test("sign up, sign in, sign out: scrypt-hashed passwords, revocable tokens, cle
   });
 });
 
+test("new accounts per address are capped per day; failed sign-ups and sign-ins don't count", async () => {
+  await withServer({ signupsPerIpPerDay: 2 }, async (url) => {
+    assert.equal((await post(`${url}/v1/auth/signup`, { email: "not-an-email", password: "long enough" })).status, 400);
+    await signUp(url, "one@example.com");
+    await signUp(url, "two@example.com");
+    const third = await post(`${url}/v1/auth/signup`, { email: "three@example.com", password: "long enough" });
+    assert.equal(third.status, 429);
+    assert.match((await third.json()).error, /Too many new accounts/);
+    const login = await post(`${url}/v1/auth/login`, { email: "one@example.com", password: "correct horse" });
+    assert.equal(login.status, 200, "signing in still works");
+  });
+});
+
 test("with accounts on, cloud features need a signed-in user", async () => {
   await withServer({}, async (url) => {
     for (const route of ["/v1/stt/token", "/v1/answer", "/v1/solve", "/v1/report", "/v1/stt/usage"]) {
@@ -171,6 +184,65 @@ test("an answer cancelled before its first words is not counted", async () => {
       for (let i = 0; i < 50 && !anthropic.requests[0]?.aborted; i += 1) await new Promise((r) => setTimeout(r, 20));
       assert.equal(anthropic.requests[0]!.aborted, true);
       assert.equal((await account(url, token)).used.answer, 0);
+    });
+  } finally {
+    await anthropic.close();
+  }
+});
+
+test("requests started together can't spend past the limit, and a cancelled one frees its place", async () => {
+  const anthropic = await startMockAnthropic({ firstTokenMs: 300 });
+  try {
+    await withServer({ anthropicBaseUrl: anthropic.url }, async (url, app) => {
+      const { token } = await signUp(url);
+      const accounts = app.services.accounts!;
+      const id = accounts.userForToken(token)!.id;
+      accounts.record(id, "answer", PLANS.free.monthly.answer - 1);
+
+      // One answer left; three asked for at once.
+      const responses = await Promise.all([1, 2, 3].map(() => post(`${url}/v1/answer`, answerRequest(), token)));
+      await Promise.all(responses.map((res) => res.text()));
+      assert.deepEqual(responses.map((res) => res.status).sort(), [200, 402, 402]);
+      assert.equal(anthropic.requests.length, 1, "only one reached Claude");
+      assert.equal((await account(url, token)).used.answer, PLANS.free.monthly.answer, "counted once, not three times");
+
+      // With one left again: a request cancelled before its first words gives its place back.
+      accounts.addCredits(id, 1);
+      const controller = new AbortController();
+      const cancelled = await fetch(`${url}/v1/answer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(answerRequest()),
+        signal: controller.signal,
+      });
+      await cancelled.body!.getReader().read();
+      assert.equal((await post(`${url}/v1/answer`, answerRequest(), token)).status, 402, "its place is held while it runs");
+      controller.abort();
+      for (let i = 0; i < 50 && !anthropic.requests[1]?.aborted; i += 1) await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 50));
+      const next = await post(`${url}/v1/answer`, answerRequest(), token);
+      assert.equal(next.status, 200, "freed once the cancelled request ended");
+      await next.text();
+      assert.equal((await account(url, token)).credits, 0, "the request that answered used the credit");
+    });
+  } finally {
+    await anthropic.close();
+  }
+});
+
+test("Free runs on its plan's model whatever the app asks for; Pro gets the model it asks for", async () => {
+  const anthropic = await startMockAnthropic({ firstTokenMs: 10 });
+  try {
+    await withServer({ anthropicBaseUrl: anthropic.url }, async (url, app) => {
+      const { token } = await signUp(url);
+      const opus = { ...answerRequest(), model: "claude-opus-5-5" };
+      const free = await (await post(`${url}/v1/answer`, opus, token)).text();
+      assert.equal(anthropic.requests[0]!.body.model, PLANS.free.models[0]);
+      assert.match(free, new RegExp(`"type":"start","model":"${PLANS.free.models[0]}"`), "the app is told which model ran");
+
+      app.services.accounts!.setSubscription(app.services.accounts!.userForToken(token)!.id, "cus_test", "active");
+      await (await post(`${url}/v1/answer`, opus, token)).text();
+      assert.equal(anthropic.requests[1]!.body.model, "claude-opus-5-5");
     });
   } finally {
     await anthropic.close();
