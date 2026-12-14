@@ -1,4 +1,4 @@
-import { SOLVE_LIMITS, type CapturedImage, type ImageMediaType } from "@swiftcue/shared";
+import { SOLVE_LIMITS, type CapturedImage } from "@swiftcue/shared";
 
 /** Part of a captured image, as fractions of its width and height. */
 export interface Region {
@@ -8,19 +8,17 @@ export interface Region {
   height: number;
 }
 
-/** What is sent to the model, plus a preview URL. */
+/** What the text reader reads, plus a preview URL. The image itself never leaves the device. */
 export interface PreparedImage {
-  mediaType: ImageMediaType;
-  /** Base64, without the data: prefix. */
-  data: string;
+  canvas: HTMLCanvasElement;
   width: number;
   height: number;
   url: string;
 }
 
 /**
- * Crops (optional) and scales a capture so its longest side is at most maxEdge.
- * PNG keeps code sharp; JPEG is the fallback when a PNG would be too large to send.
+ * Crops (optional) and scales a capture for OCR. Screen text is small, so it is enlarged up to
+ * twice; the longest side stays at most maxEdge so reading stays quick.
  */
 export async function prepareImage(captured: CapturedImage, region: Region | null = null, maxEdge = SOLVE_LIMITS.maxImageEdge): Promise<PreparedImage> {
   const image = await loadImage(captured.dataUrl);
@@ -31,7 +29,7 @@ export async function prepareImage(captured: CapturedImage, region: Region | nul
   const sy = Math.round(r.y * fullH);
   const sw = Math.max(1, Math.round(r.width * fullW));
   const sh = Math.max(1, Math.round(r.height * fullH));
-  const scale = Math.min(1, maxEdge / Math.max(sw, sh));
+  const scale = Math.min(2, maxEdge / Math.max(sw, sh));
   const width = Math.max(1, Math.round(sw * scale));
   const height = Math.max(1, Math.round(sh * scale));
 
@@ -42,13 +40,7 @@ export async function prepareImage(captured: CapturedImage, region: Region | nul
   context.imageSmoothingQuality = "high";
   context.drawImage(image, sx, sy, sw, sh, 0, 0, width, height);
 
-  let mediaType: ImageMediaType = "image/png";
-  let url = canvas.toDataURL(mediaType);
-  if (url.length - url.indexOf(",") - 1 > SOLVE_LIMITS.imageChars) {
-    mediaType = "image/jpeg";
-    url = canvas.toDataURL(mediaType, 0.88);
-  }
-  return { mediaType, data: url.slice(url.indexOf(",") + 1), width, height, url };
+  return { canvas, width, height, url: canvas.toDataURL("image/jpeg", 0.85) };
 }
 
 export function clampRegion(region: Region): Region {

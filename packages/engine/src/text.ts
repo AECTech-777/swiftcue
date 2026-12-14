@@ -21,24 +21,6 @@ export function wordCount(text: string): number {
   return tokenize(text).length;
 }
 
-const SUFFIXES = [/ment$/, /tion$/, /ings$/, /ing$/, /ers$/, /er$/, /ed$/, /es$/, /ly$/, /s$/];
-
-export function sameStem(a: string, b: string): boolean {
-  if (a === b) return true;
-  const left = stem(a);
-  const right = stem(b);
-  return left === right || left + "e" === right || right + "e" === left;
-}
-
-function stem(token: string): string {
-  for (const suffix of SUFFIXES) {
-    if (!suffix.test(token)) continue;
-    const next = token.replace(suffix, "");
-    if (next.length >= 4) return next;
-  }
-  return token;
-}
-
 export function normalize(text: string): string {
   return text.trim().replace(/\s+/g, " ");
 }

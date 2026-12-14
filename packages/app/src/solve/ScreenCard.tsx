@@ -1,4 +1,4 @@
-import { CLOUD_MODELS, CODE_LANGUAGES } from "@swiftcue/shared";
+import { CODE_LANGUAGES } from "@swiftcue/shared";
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Markdown } from "../answer/Markdown";
 import { usePlatform } from "../platform";
@@ -13,23 +13,22 @@ export function ScreenCard({
   settings,
   onSettings,
   onOpenSettings,
+  serverModel = null,
 }: {
   solver: Solver;
   settings: AppSettings;
   onSettings: (partial: Partial<AppSettings>) => void;
   onOpenSettings: () => void;
+  serverModel?: string | null;
 }) {
   const platform = usePlatform();
   const { state, shot } = solver;
   const [selecting, setSelecting] = useState(false);
   const [, rerender] = useState(0);
   const direct = platform.screen.mode === "direct";
-  const busy = state.status === "capturing" || state.status === "waiting" || state.status === "thinking" || state.status === "streaming";
+  const busy = ["capturing", "reading", "waiting", "thinking", "streaming"].includes(state.status);
   const shortcut = platform.overlay ? settings.shortcuts.capture : "";
-  const modelLabel =
-    settings.mode === "cloud"
-      ? (CLOUD_MODELS.find((model) => model.id === settings.cloudModel)?.label ?? settings.cloudModel)
-      : `Ollama ${settings.ollamaVisionModel || settings.ollamaModel}`.trim();
+  const modelLabel = state.model || serverModel || "OpenAI";
 
   return (
     <section className={`card solve ${state.status}`} aria-label="Screen solver" data-testid="solve-card">
@@ -40,7 +39,8 @@ export function ScreenCard({
         <span className="spacer" />
         <span className="faint answer-meta" data-testid="solve-status">
           {state.status === "capturing" ? "Capturing…" : null}
-          {state.status === "waiting" ? "Reading the screen…" : null}
+          {state.status === "reading" ? "Reading the screen on this device…" : null}
+          {state.status === "waiting" ? "Solving…" : null}
           {state.status === "thinking" ? "Thinking…" : null}
           {(state.status === "streaming" || state.status === "done") && state.ttftMs !== null ? (
             <span>First words in {(state.ttftMs / 1000).toFixed(1)} s</span>
@@ -126,7 +126,7 @@ export function ScreenCard({
         {state.status === "idle" ? (
           <p className="muted">
             {direct
-              ? `Show the coding problem on screen, then press ${shortcut ? shortcut.replace(/\+/g, " ") : "Capture and solve"} from any app. SwiftCue's own windows are left out of the capture.`
+              ? `Show the coding problem on screen, then press ${shortcut ? shortcut.replace(/\+/g, " ") : "Capture and solve"} from any app. SwiftCue's own windows are left out of the capture, and the text is read on this device: only the text is sent.`
               : "Share the screen, window or tab that shows the problem once; each capture takes a fresh picture. A browser can't hide this page from screen sharing, so in a call share only the meeting tab, not this one."}
           </p>
         ) : null}
@@ -144,7 +144,7 @@ export function ScreenCard({
               />
             ) : (
               <>
-                <img src={state.image!.url} alt="What was sent to the solver" data-testid="solve-image" />
+                <img src={state.image!.url} alt="What was read" data-testid="solve-image" />
                 <div className="solve-preview-meta">
                   <span className="faint">
                     {state.image!.width} × {state.image!.height}
@@ -167,7 +167,13 @@ export function ScreenCard({
             </button>
           </p>
         ) : null}
-        {state.status === "waiting" || state.status === "thinking" ? (
+        {state.screenText ? (
+          <details className="solve-read" data-testid="solve-screen-text">
+            <summary className="faint">Text read from the screen ({state.screenText.length.toLocaleString()} characters, sent to the server)</summary>
+            <pre>{state.screenText}</pre>
+          </details>
+        ) : null}
+        {state.status === "reading" || state.status === "waiting" || state.status === "thinking" ? (
           <div className="skeleton" aria-label="Solving">
             <i style={{ width: "88%" }} />
             <i style={{ width: "72%" }} />
@@ -182,7 +188,7 @@ export function ScreenCard({
         {state.status === "done" && state.stopReason === "refusal" ? (
           <p className="notice warn">
             <AlertIcon />
-            The model declined this screenshot. Try a tighter region, or add a note.
+            The model declined this screen. Try a tighter region, or add a note.
           </p>
         ) : null}
       </div>

@@ -7,9 +7,9 @@ export type ShortcutAction = "toggleOverlay" | "capture" | "listen" | "clear" | 
 
 export const SHORTCUT_ACTIONS: Array<{ action: ShortcutAction; label: string; hint: string }> = [
   { action: "toggleOverlay", label: "Show or hide the overlay", hint: "Works from any app." },
-  { action: "capture", label: "Capture the screen and solve", hint: "Sends the screen under the mouse to the screen solver." },
+  { action: "capture", label: "Capture the screen and solve", hint: "Reads the text of the screen under the mouse and solves it." },
   { action: "listen", label: "Start or stop listening", hint: "Pauses transcription and answers." },
-  { action: "clear", label: "Clear", hint: "Clears the cue, answer, solution and transcript." },
+  { action: "clear", label: "Clear", hint: "Clears the answer, solution and transcript." },
   { action: "clickThrough", label: "Click-through on or off", hint: "Clicks pass through the overlay to the app below." },
 ];
 
@@ -63,7 +63,6 @@ export interface OverlayState {
   status: { text: string; tone: "" | "live" | "accent" | "warn" | "danger" };
   /** The question being answered, or "". */
   question: string;
-  cue: { label: string; claim: string; number: string | null; warning: string | null } | null;
   answer: { status: string; text: string; early: boolean; error: string; model: string };
   solve: { status: string; text: string; error: string; run: number };
   /** Which result is newest, so the overlay can show it first. */

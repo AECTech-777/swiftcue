@@ -82,7 +82,7 @@ export interface OverlayHost {
   toggle(): Promise<OverlayStatus | null>;
 }
 
-export type StoreKey = "stories" | "routine" | "settings" | "documents" | "sessions" | "account";
+export type StoreKey = "settings" | "documents" | "sessions" | "account";
 
 export interface KeyValueStore {
   /** Returns the saved value, or null when nothing is saved. Callers validate the shape. */

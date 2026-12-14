@@ -2,249 +2,60 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { storyOwnsCue } from "../src/cueComposer.ts";
-import { detectQuestion, isFollowUp } from "../src/questionDetector.ts";
 import { LocalPipeline } from "../src/pipeline.ts";
-import { matchRoutine, mergeRoutine } from "../src/routine.ts";
-import { confirmBlock } from "../src/storyRules.ts";
-import { sameStem } from "../src/text.ts";
-import type { Story } from "../src/types.ts";
+import { detectQuestion, isCommonQuestion, isFollowUp } from "../src/questionDetector.ts";
 import { LocalVad } from "../src/vad.ts";
 import { encodeWav16k } from "../src/wav.ts";
 
-const billing = story({
-  id: "billing",
-  title: "Billing release",
-  claim: "I held the release until we fixed the retry bug.",
-  situation: "Failed payments were at 2.0% and a retry change risked a second incident.",
-  action: "I showed the product manager the failure log and we shipped the fix behind a flag first.",
-  result: "Failed payments fell to 1.3% and the release went out with no outage.",
-  metric: "2.0% to 1.3%",
-  competencies: ["disagreement", "product manager", "billing"],
-  willNotClaim: ["missed deadline"],
-  confirmed: true,
-  kinds: ["behavioral"],
-});
-
-const design = story({
-  id: "design",
-  title: "Design disagreement",
-  claim: "I pushed for a smaller design cut.",
-  situation: "The product manager wanted the whole redesign in one release.",
-  action: "I showed the design risk and we shipped the smaller cut first.",
-  result: "The smaller cut shipped and the rest waited for the next cycle.",
-  metric: "",
-  competencies: ["disagreement", "product manager", "design"],
-  willNotClaim: [],
-  confirmed: true,
-  kinds: ["behavioral"],
-});
-
-const unconfirmed = story({
-  id: "deadline",
-  title: "Missed deadline",
-  claim: "I missed a deadline on the React migration.",
-  situation: "The React migration slipped past the date we told sales.",
-  action: "I shipped it late.",
-  result: "The deadline was missed.",
-  metric: "two weeks late",
-  competencies: ["deadline"],
-  willNotClaim: [],
-  confirmed: false,
-  kinds: ["behavioral"],
-});
-
-test("same stem links disagreed with disagreement and ignores product versus production", () => {
-  assert.equal(sameStem("disagreed", "disagreement"), true);
-  assert.equal(sameStem("product", "production"), false);
-});
-
-test("a partial question surfaces the claim before the question is finished", () => {
-  const pipeline = new LocalPipeline([billing]);
-  const earlyText = "Tell me about a time you disagreed with a product";
-  const early = pipeline.pushPartial("interviewer", earlyText);
+test("a partial question is heard early and settles when it is finished", () => {
+  const pipeline = new LocalPipeline();
+  assert.equal(pipeline.pushPartial("interviewer", "So").question, null);
+  const early = pipeline.pushPartial("interviewer", "Tell me about a time you disagreed with a product manager");
   assert.equal(early.state, "hearing");
   assert.equal(early.early, true);
-  assert.equal(early.cue?.status, "ready");
-  if (early.cue?.status === "ready") {
-    assert.equal(early.cue.claim, billing.claim);
-    assert.equal(early.cue.number, "2.0% to 1.3%");
-    assert.deepEqual(early.cue.beats, [
-      "Failed payments were at 2.0% and a retry change risked a second incident.",
-      "I showed the product manager the failure log and we shipped the fix behind a flag first.",
-      "Failed payments fell to 1.3% and the release went out with no outage.",
-    ]);
-    assert.equal(storyOwnsCue(billing, early.cue), true);
-  }
-
-  const locked = pipeline.pushFinal(
-    "interviewer",
-    "Tell me about a time you disagreed with a product manager",
-  );
-  assert.equal(locked.state, "ready");
-  assert.equal(locked.early, false);
-  assert.equal(locked.cue?.status, "ready");
+  assert.equal(early.question?.kind, "behavioral");
+  const done = pipeline.pushFinal("interviewer", "Tell me about a time you disagreed with a product manager about billing?");
+  assert.equal(done.state, "ready");
+  assert.equal(done.early, false);
+  assert.deepEqual(done.question, { text: "Tell me about a time you disagreed with a product manager about billing?", kind: "behavioral", followUp: false });
 });
 
-test("a question with no confirmed story stays empty and does not borrow an unconfirmed one", () => {
-  const pipeline = new LocalPipeline([billing, unconfirmed]);
-  const snap = pipeline.pushFinal("interviewer", "Tell me about a time you missed a deadline");
-  assert.equal(snap.cue?.status, "no_story");
-  const blob = JSON.stringify(snap.cue);
-  assert.equal(blob.includes("React"), false);
-  assert.equal(blob.includes("two weeks"), false);
-  assert.equal(blob.includes("Helio"), false);
-  assert.equal(blob.includes("30%"), false);
-  if (snap.cue?.status === "no_story") {
-    assert.equal(snap.cue.notice, "No story on file for this question.");
-    assert.deepEqual(
-      snap.cue.slots.map((slot) => slot.text),
-      ["", "", ""],
-    );
-  }
+test("common questions count even when they are not phrased as questions", () => {
+  assert.equal(detectQuestion("Tell me about yourself").isQuestion, false);
+  assert.equal(isCommonQuestion("Tell me about yourself"), true);
+  assert.equal(isCommonQuestion("What is your biggest weakness?"), true);
+  assert.equal(isCommonQuestion("Tell me about a time you showed your strengths"), false, "behavioral wording is a specific question");
+  const pipeline = new LocalPipeline();
+  assert.equal(pipeline.pushPartial("interviewer", "Tell me about yourself").question?.text, "Tell me about yourself");
 });
 
-test("a routine answer is required even when no story is attached", () => {
-  const pipeline = new LocalPipeline([billing]);
-  const missing = pipeline.pushFinal("interviewer", "Tell me about yourself");
-  assert.equal(missing.cue?.status, "missing");
-  if (missing.cue?.status === "missing") {
-    assert.match(missing.cue.notice, /Tell me about yourself/);
-  }
-  assert.equal(JSON.stringify(missing.cue).includes(billing.claim), false);
-  assert.equal(matchRoutine("Tell me about a time you disagreed"), null);
-
-  const answer = "I build billing systems and stay for the hard releases.";
-  const ready = pipeline.setRoutine(mergeRoutine([{ id: "about", answer, storyId: null }]));
-  assert.equal(ready.cue?.status, "ready");
-  if (ready.cue?.status === "ready") {
-    assert.equal(ready.cue.claim, answer);
-    assert.equal(ready.cue.showBeats, false);
-  }
-
-  const accompanied = pipeline.setRoutine(mergeRoutine([{ id: "about", answer, storyId: "billing" }]));
-  assert.equal(accompanied.cue?.status, "ready");
-  if (accompanied.cue?.status === "ready") {
-    assert.equal(accompanied.cue.claim, answer);
-    assert.equal(accompanied.cue.showBeats, true);
-    assert.equal(accompanied.cue.beats[1], billing.action);
-    assert.notEqual(accompanied.cue.claim, billing.claim);
-  }
-});
-
-test("an early cue is replaced when the finished question is a different story", () => {
-  const pipeline = new LocalPipeline([billing]);
-  const early = pipeline.pushPartial("interviewer", "Tell me about a time you disagreed with a product");
-  assert.equal(early.cue?.status, "ready");
-  const locked = pipeline.pushFinal("interviewer", "Tell me about a time you missed a deadline");
-  assert.equal(locked.cue?.status, "no_story");
-  assert.equal(JSON.stringify(locked.cue).includes(billing.claim), false);
-});
-
-test("close matches wait instead of guessing an early cue", () => {
-  const pipeline = new LocalPipeline([billing, design]);
-  const early = pipeline.pushPartial(
-    "interviewer",
-    "Tell me about a time you disagreed with a product manager",
-  );
-  assert.equal(early.state, "hearing");
-  assert.equal(early.cue, null);
-
-  const locked = pipeline.pushFinal(
-    "interviewer",
-    "Tell me about a time you disagreed with a product manager",
-  );
-  assert.equal(locked.cue?.status, "ready");
-  if (locked.cue?.status === "ready") {
-    const owner = locked.cue.sources[0]?.id === design.id ? design : billing;
-    assert.equal(storyOwnsCue(owner, locked.cue), true);
-  }
-});
-
-test("a withheld claim is shown and is not turned into the story", () => {
-  const pipeline = new LocalPipeline([billing]);
-  const snap = pipeline.pushFinal(
-    "interviewer",
-    "Tell me about a time you disagreed with a product manager about a missed deadline",
-  );
-  assert.equal(snap.cue?.status, "ready");
-  if (snap.cue?.status === "ready") {
-    assert.deepEqual(snap.cue.withheld, ["missed deadline"]);
-    assert.equal(snap.cue.beats.some((beat) => beat.toLowerCase().includes("missed deadline")), false);
-    assert.equal(storyOwnsCue(billing, snap.cue), true);
-  }
-});
-
-test("a follow-up keeps the locked story", () => {
-  const pipeline = new LocalPipeline([billing, design]);
-  pipeline.pushFinal("interviewer", "Tell me about a time you disagreed with a product manager about billing");
+test("a follow-up keeps the previous question's kind", () => {
+  const pipeline = new LocalPipeline();
+  pipeline.pushFinal("interviewer", "How would you design a rate limiter for an API?");
+  const early = pipeline.pushPartial("interviewer", "Why that approach?");
+  assert.equal(early.question?.followUp, true);
   const follow = pipeline.pushFinal("interviewer", "Why that approach?");
-  assert.equal(follow.cue?.status, "ready");
-  if (follow.cue?.status === "ready") {
-    assert.equal(follow.cue.followUp, true);
-    assert.equal(follow.cue.sources[0]?.id, "billing");
-    assert.equal(follow.cue.claim, billing.claim);
-  }
+  assert.deepEqual(follow.question, { text: "Why that approach?", kind: "system_design", followUp: true });
   assert.equal(isFollowUp("Why would you use a microservices architecture?"), false);
 });
 
-test("candidate speech is checked locally and does not replace the cue", () => {
-  const pipeline = new LocalPipeline([billing]);
-  const locked = pipeline.pushFinal(
-    "interviewer",
-    "Tell me about a time you disagreed with a product manager about billing",
-  );
-  const spoken = pipeline.pushFinal(
-    "candidate",
-    "I kind of fixed a lot of the billing issue.",
-    4_000,
-  );
-  assert.equal(spoken.cue?.status, "ready");
-  if (locked.cue?.status === "ready" && spoken.cue?.status === "ready") {
-    assert.equal(spoken.cue.claim, locked.cue.claim);
-  }
+test("a new question after a settled one is not a follow-up", () => {
+  const pipeline = new LocalPipeline();
+  pipeline.pushFinal("interviewer", "What is your biggest weakness?");
+  pipeline.pushPartial("interviewer", "Can you implement a function that reverses a linked list");
+  const next = pipeline.pushFinal("interviewer", "Can you implement a function that reverses a linked list?");
+  assert.equal(next.question?.followUp, false);
+  assert.equal(next.question?.kind, "coding");
+});
+
+test("candidate speech is checked locally and does not replace the question", () => {
+  const pipeline = new LocalPipeline();
+  pipeline.pushFinal("interviewer", "Tell me about a time you disagreed with a product manager about billing");
+  const spoken = pipeline.pushFinal("candidate", "I kind of fixed a lot of the billing issue.", 4_000);
+  assert.equal(spoken.question?.kind, "behavioral");
   const kinds = spoken.speech?.flags.map((flag) => flag.kind) ?? [];
   assert.equal(kinds.includes("filler"), true);
   assert.equal(kinds.includes("vague"), true);
-  assert.equal(kinds.includes("missing_number"), true);
-});
-
-test("an empty metric stays empty", () => {
-  const pipeline = new LocalPipeline([design, billing]);
-  const snap = pipeline.pushFinal("interviewer", "Tell me about a time you disagreed on the design cut");
-  assert.equal(snap.cue?.status, "ready");
-  if (snap.cue?.status === "ready") {
-    assert.equal(snap.cue.sources[0]?.id, "design");
-    assert.equal(snap.cue.number, null);
-    assert.equal(JSON.stringify(snap.cue).includes("%"), false);
-  }
-});
-
-test("coding questions keep the code note out of the spoken beats", () => {
-  const coded = story({
-    ...billing,
-    id: "code",
-    kinds: ["coding"],
-    competencies: ["debug", "retry"],
-    codeNote: "while left < right: trap += height",
-    claim: "I debug the retry loop before changing the release.",
-  });
-  const pipeline = new LocalPipeline([coded]);
-  const snap = pipeline.pushFinal("interviewer", "Can you debug this retry algorithm and its complexity?");
-  assert.equal(snap.cue?.status, "ready");
-  if (snap.cue?.status === "ready") {
-    assert.equal(snap.cue.questionKind, "coding");
-    assert.equal(snap.cue.codeNote, "while left < right: trap += height");
-    assert.equal(snap.cue.beats.some((beat) => beat.includes("trap")), false);
-  }
-});
-
-test("confirmation requires a claim and one beat", () => {
-  assert.match(confirmBlock({ claim: "", situation: "", action: "", result: "" }) ?? "", /sentence/);
-  assert.equal(
-    confirmBlock({ claim: "I held the release.", situation: "", action: "I waited.", result: "" }),
-    null,
-  );
 });
 
 test("voice activity detects a local burst and then silence", () => {
@@ -277,7 +88,7 @@ test("question detector hears a question and a coding ask", () => {
 test("analysis source never calls the network", () => {
   const root = join(import.meta.dirname, "..", "src");
   const files = walk(root).filter((file) => file.endsWith(".ts"));
-  assert.ok(files.length >= 8);
+  assert.ok(files.length >= 7);
   const banned = [/fetch\s*\(/, /XMLHttpRequest/, /https?:\/\//, /openai/i, /axios/];
   for (const file of files) {
     const source = readFileSync(file, "utf8");
@@ -286,14 +97,6 @@ test("analysis source never calls the network", () => {
     }
   }
 });
-
-function story(partial: Omit<Story, "codeNote" | "updatedAt"> & { codeNote?: string }): Story {
-  return {
-    codeNote: "",
-    updatedAt: 1,
-    ...partial,
-  };
-}
 
 function walk(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {

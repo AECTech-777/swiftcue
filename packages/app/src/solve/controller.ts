@@ -1,12 +1,14 @@
-import type { SolveRequest } from "@swiftcue/shared";
+import { SOLVE_LIMITS, type SolveRequest } from "@swiftcue/shared";
 import type { AnswerProvider } from "../answer/providers";
 import type { PreparedImage } from "./image";
 
 export interface SolveState {
-  status: "idle" | "capturing" | "waiting" | "thinking" | "streaming" | "done" | "error";
+  status: "idle" | "capturing" | "reading" | "waiting" | "thinking" | "streaming" | "done" | "error";
   text: string;
-  /** Preview of what was sent. */
+  /** Preview of what was read. The image stays on this device. */
   image: { url: string; width: number; height: number } | null;
+  /** The text read from the image on this device: exactly what was sent. */
+  screenText: string;
   /** Milliseconds from the request to the first words of the solution. */
   ttftMs: number | null;
   model: string;
@@ -20,6 +22,7 @@ export const IDLE_SOLVE: SolveState = {
   status: "idle",
   text: "",
   image: null,
+  screenText: "",
   ttftMs: null,
   model: "",
   stopReason: "",
@@ -27,7 +30,13 @@ export const IDLE_SOLVE: SolveState = {
   run: 0,
 };
 
-/** Keeps exactly one screen solve in flight. A new capture cancels the one before it. */
+/** Fewer characters than this: the capture held no readable problem. */
+const MIN_SCREEN_TEXT = 12;
+
+/**
+ * Keeps exactly one screen solve in flight. A new capture cancels the one before it.
+ * Each solve reads the image's text on this device first; only that text is sent.
+ */
 export class SolveController {
   private state: SolveState = IDLE_SOLVE;
   private run: { id: number; controller: AbortController } | null = null;
@@ -35,7 +44,9 @@ export class SolveController {
 
   constructor(
     private readonly provider: () => AnswerProvider | null,
-    private readonly request: (image: PreparedImage, note: string) => SolveRequest,
+    /** Reads the text in the image, on this device. */
+    private readonly read: (image: PreparedImage) => Promise<string>,
+    private readonly request: (screenText: string, note: string) => SolveRequest,
     private readonly onChange: (state: SolveState) => void,
     private readonly now: () => number = () => performance.now(),
   ) {}
@@ -70,11 +81,18 @@ export class SolveController {
     this.run = { id, controller };
     const started = this.now();
     const current = () => this.run?.id === id;
-    this.set({ ...IDLE_SOLVE, run, image: preview, status: "waiting" });
+    this.set({ ...IDLE_SOLVE, run, image: preview, status: "reading" });
 
     try {
+      const screenText = tidyScreenText(await this.read(image));
+      if (!current()) return;
+      if (screenText.replace(/\s+/g, "").length < MIN_SCREEN_TEXT) {
+        this.set({ ...this.state, status: "error", error: "No text could be read from the capture. Select the problem more tightly, or zoom in and capture again." });
+        return;
+      }
+      this.set({ ...this.state, status: "waiting", screenText });
       await provider.solve(
-        this.request(image, note),
+        this.request(screenText, note),
         {
           onThinking: () => {
             if (current() && this.state.status === "waiting") this.set({ ...this.state, status: "thinking" });
@@ -107,7 +125,7 @@ export class SolveController {
   stop() {
     if (!this.run) return;
     this.cancel();
-    const busy = this.state.status === "waiting" || this.state.status === "thinking" || this.state.status === "streaming" || this.state.status === "capturing";
+    const busy = ["capturing", "reading", "waiting", "thinking", "streaming"].includes(this.state.status);
     if (busy) this.set({ ...this.state, status: this.state.text ? "done" : "idle", stopReason: "stopped" });
   }
 
@@ -125,4 +143,16 @@ export class SolveController {
     this.state = state;
     this.onChange(state);
   }
+}
+
+/** Trims OCR output: no trailing spaces or runs of blank lines, and within the server's limit. */
+export function tidyScreenText(text: string): string {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/\s+$/, ""))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, SOLVE_LIMITS.textChars);
 }

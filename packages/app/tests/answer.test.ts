@@ -1,22 +1,19 @@
 import { serve } from "@hono/node-server";
-import type { RoutineAnswer, Story } from "@swiftcue/engine";
 import { ANSWER_RULES, buildProfileBlock, type AnswerRequest } from "@swiftcue/shared";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
 import { configFromEnv, createApp } from "../../../apps/server/src/app.ts";
-import { startMockAnthropic } from "../../../apps/server/tests/mockAnthropic.ts";
+import { startMockOpenAI } from "../../../apps/server/tests/mockOpenAI.ts";
 import { AnswerController, isAnswerable, sameQuestion, type AnswerState } from "../src/answer/controller.ts";
 import { buildProfile } from "../src/answer/profile.ts";
-import { CloudAnswers, OllamaAnswers, sseData, type AnswerHandlers, type AnswerProvider } from "../src/answer/providers.ts";
+import { ServerAnswers, sseData, type AnswerHandlers, type AnswerProvider } from "../src/answer/providers.ts";
 import { cleanText, guessKind, readDocuments, type ContextDocument } from "../src/documents/model.ts";
-import { startMockOllama } from "./mockOllama.ts";
 
 // ---------- Controller ----------
 
 /** A provider the test drives by hand. */
 class FakeProvider implements AnswerProvider {
-  readonly kind = "cloud";
   calls: Array<{ question: string; signal: AbortSignal; handlers: AnswerHandlers; finish: () => void }> = [];
   stream(request: AnswerRequest, handlers: AnswerHandlers, signal: AbortSignal): Promise<void> {
     return new Promise((resolve) => {
@@ -36,7 +33,7 @@ function controller(provider: AnswerProvider | null = new FakeProvider()) {
   let clock = 0;
   const c = new AnswerController(
     () => provider,
-    (question, kind) => ({ model: "m", profile: { documents: [], stories: [], answers: [], doNotClaim: [] }, question, questionKind: kind, recent: [], matchedStory: null }),
+    (question, kind) => ({ profile: { documents: [] }, question, questionKind: kind, recent: [] }),
     (state) => states.push(state),
     () => clock,
   );
@@ -116,13 +113,14 @@ test("late words from a cancelled answer never leak into the new one", async () 
   assert.equal(c.snapshot().text, "fresh");
 });
 
-test("statements and small talk do not trigger answers; follow-ups and routine prompts do", () => {
+test("statements and small talk do not trigger answers; follow-ups and common questions do", () => {
   const { c, provider } = controller();
   c.heard("Thanks for joining us today.", true);
   c.heard("Great, that makes sense.", true);
   assert.equal(provider.calls.length, 0);
   assert.equal(isAnswerable("Why that approach?"), true);
   assert.equal(isAnswerable("Tell me about yourself"), true);
+  assert.equal(isAnswerable("What is your biggest weakness"), true);
   assert.equal(isAnswerable("Okay."), false);
 });
 
@@ -137,7 +135,7 @@ test("errors, stop, reset, and AI turned off", async () => {
   c.reset();
   assert.equal(c.snapshot().status, "idle");
 
-  const failing: AnswerProvider = { kind: "cloud", stream: async () => Promise.reject(new Error("Server down")), solve: async () => undefined, report: async () => undefined };
+  const failing: AnswerProvider = { stream: async () => Promise.reject(new Error("Server down")), solve: async () => undefined, report: async () => undefined };
   const f = controller(failing);
   f.c.ask("Why this role?");
   await flush();
@@ -156,30 +154,18 @@ test("question similarity tolerates recognition drift, not a different question"
 
 // ---------- Profile ----------
 
-test("the profile holds confirmed stories, written answers, enabled documents, and every 'do not claim'", () => {
-  const story = (id: string, confirmed: boolean, willNotClaim: string[]): Story => ({
-    id, title: id, claim: "c", situation: "s", action: "a", result: "r", metric: "", competencies: [], willNotClaim, codeNote: "", kinds: ["behavioral"], confirmed, updatedAt: 1,
-  });
-  const routine: RoutineAnswer[] = [
-    { id: "about", prompt: "Tell me about yourself", answer: "I build things.", storyId: null },
-    { id: "weakness", prompt: "What is a weakness", answer: " ", storyId: null },
-  ];
+test("the profile holds the enabled documents: resume, then job description, then notes", () => {
   const doc = (id: string, kind: ContextDocument["kind"], enabled: boolean, addedAt: number): ContextDocument => ({
     id, title: id, kind, text: `${id} text`, enabled, source: "paste", addedAt,
   });
-  const profile = buildProfile(
-    [story("b", true, ["led a team of 50"]), story("a", false, ["missed deadline"])],
-    routine,
-    [doc("notes1", "notes", true, 1), doc("jd", "job", true, 2), doc("cv", "resume", true, 3), doc("old", "resume", false, 0)],
-  );
-  assert.deepEqual(profile.stories.map((s) => s.title), ["b"]);
-  assert.deepEqual(profile.answers.map((a) => a.prompt), ["Tell me about yourself"]);
-  assert.deepEqual(profile.documents.map((d) => d.title), ["cv", "jd", "notes1"], "resume, then job, then notes");
-  assert.deepEqual(profile.doNotClaim, ["led a team of 50", "missed deadline"]);
+  const profile = buildProfile([doc("notes1", "notes", true, 1), doc("jd", "job", true, 2), doc("cv", "resume", true, 3), doc("old", "resume", false, 0)]);
+  assert.deepEqual(profile.documents.map((d) => d.title), ["cv", "jd", "notes1"]);
+  assert.deepEqual(Object.keys(profile), ["documents"], "only text from documents; no stories");
 });
 
 test("documents: stored data is validated, text is tidied, kinds are guessed from names", () => {
   assert.deepEqual(readDocuments("nope"), []);
+  assert.equal(readDocuments([{ id: "i", title: "Job post", text: "x", kind: "job", source: "image" }])[0]!.source, "image");
   const docs = readDocuments([{ id: "1", title: "CV", text: "x", kind: "weird" }, { id: 2 }]);
   assert.equal(docs.length, 1);
   assert.equal(docs[0]!.kind, "notes");
@@ -205,10 +191,10 @@ test("SSE parsing handles events split across chunks and CRLF line endings", asy
   assert.deepEqual(out, ['{"a":1}', '{"b":2}', '{"c":3}']);
 });
 
-test("cloud answers: app -> SwiftCue server -> Claude (official SDK) -> streamed text", async () => {
-  const anthropic = await startMockAnthropic({ answer: () => "I held the release.\n- Showed the log\n- Shipped behind a flag" });
+test("answers: app -> SwiftCue server -> OpenAI (official SDK) -> streamed text; only text is sent", async () => {
+  const openai = await startMockOpenAI({ answer: () => "I held the release.\n- Showed the log\n- Shipped behind a flag" });
   const server = serve({
-    fetch: createApp({ ...configFromEnv({}), anthropicApiKey: anthropic.apiKey, anthropicBaseUrl: anthropic.url }).fetch,
+    fetch: createApp({ ...configFromEnv({}), openaiApiKey: openai.apiKey, openaiBaseUrl: openai.baseUrl, openaiModel: "gpt-test", crashDir: null, log: null }).fetch,
     hostname: "127.0.0.1",
     port: 0,
   });
@@ -217,57 +203,26 @@ test("cloud answers: app -> SwiftCue server -> Claude (official SDK) -> streamed
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     let text = "";
     let done: { stopReason: string; model: string } | null = null;
-    await new CloudAnswers(url).stream(
-      { model: "claude-sonnet-5-5", profile: { documents: [], stories: [], answers: [], doNotClaim: [] }, question: "Why?", questionKind: "general", recent: [], matchedStory: null },
+    const profile = { documents: [{ title: "CV", kind: "resume" as const, text: "Engineer at Acme." }] };
+    await new ServerAnswers(url).stream(
+      { profile, question: "Why?", questionKind: "general", recent: [] },
       { onDelta: (delta) => (text += delta), onDone: (info) => (done = info) },
       new AbortController().signal,
     );
     assert.equal(text, "I held the release.\n- Showed the log\n- Shipped behind a flag");
-    assert.deepEqual(done, { stopReason: "end_turn", model: "claude-sonnet-5-5" });
+    assert.deepEqual(done, { stopReason: "end_turn", model: "gpt-test" });
+    assert.equal(openai.requests[0]!.body.instructions, `${ANSWER_RULES}\n\n${buildProfileBlock(profile)}`);
 
     await assert.rejects(
-      new CloudAnswers(url).stream({ model: "nope" } as AnswerRequest, { onDelta: () => undefined, onDone: () => undefined }, new AbortController().signal),
-      /Unknown model/,
+      new ServerAnswers(url).stream({ question: " " } as AnswerRequest, { onDelta: () => undefined, onDone: () => undefined }, new AbortController().signal),
+      /question is empty/,
     );
   } finally {
     server.close();
-    await anthropic.close();
+    await openai.close();
   }
   await assert.rejects(
-    new CloudAnswers("http://127.0.0.1:9").stream({} as AnswerRequest, { onDelta: () => undefined, onDone: () => undefined }, new AbortController().signal),
+    new ServerAnswers("http://127.0.0.1:9").stream({} as AnswerRequest, { onDelta: () => undefined, onDone: () => undefined }, new AbortController().signal),
     /could not be reached/,
-  );
-});
-
-test("local answers: Ollama gets the same rules and profile as a cached system prompt, with a larger context", async () => {
-  const ollama = await startMockOllama();
-  try {
-    const profile = { documents: [{ title: "CV", kind: "resume" as const, text: "Engineer at Acme." }], stories: [], answers: [], doNotClaim: ["managed people"] };
-    let text = "";
-    let done: { stopReason: string; model: string } | null = null;
-    await new OllamaAnswers(ollama.url, "").stream(
-      { model: "", profile, question: "What did you do at Acme?", questionKind: "general", recent: [], matchedStory: null },
-      { onDelta: (delta) => (text += delta), onDone: (info) => (done = info) },
-      new AbortController().signal,
-    );
-    assert.equal(text, "Local answer from my resume.\n- First point\n- Second point");
-    assert.deepEqual(done, { stopReason: "stop", model: "llama3.2:3b" });
-    const chat = ollama.chats[0]!;
-    assert.equal(chat.model, "llama3.2:3b", "picks the first installed model");
-    const messages = chat.messages as Array<{ role: string; content: string }>;
-    assert.equal(messages[0]!.content, `${ANSWER_RULES}\n\n${buildProfileBlock(profile)}`);
-    assert.match(messages[1]!.content, /What did you do at Acme\?/);
-    assert.deepEqual(chat.options, { num_ctx: 16384 });
-
-    await assert.rejects(
-      new OllamaAnswers(ollama.url, "missing-model").stream({ ...({} as AnswerRequest), profile, question: "q", questionKind: "general", recent: [], matchedStory: null, model: "" }, { onDelta: () => undefined, onDone: () => undefined }, new AbortController().signal),
-      /not found, try pulling it/,
-    );
-  } finally {
-    await ollama.close();
-  }
-  await assert.rejects(
-    new OllamaAnswers("http://127.0.0.1:9", "x").stream({ profile: { documents: [], stories: [], answers: [], doNotClaim: [] }, question: "q", questionKind: "general", recent: [], matchedStory: null, model: "x" }, { onDelta: () => undefined, onDone: () => undefined }, new AbortController().signal),
-    /Ollama is not running/,
   );
 });

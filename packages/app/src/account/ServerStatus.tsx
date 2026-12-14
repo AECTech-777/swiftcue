@@ -10,7 +10,7 @@ export interface ServerSummary {
   detail: string;
 }
 
-/** What the server status means for the user, in a few words. Null in local mode. */
+/** What the server status means for the user, in a few words. Null before the first check. */
 export function describeServer(status: ServerStatus, options: { aiEnabled: boolean; signInNeeded: boolean }): ServerSummary | null {
   if (status.state === "off") return null;
   if (status.state === "checking") return { tone: "checking", title: "Connecting…", detail: "Checking the SwiftCue server." };
@@ -18,13 +18,9 @@ export function describeServer(status: ServerStatus, options: { aiEnabled: boole
     return { tone: "error", title: "Server offline", detail: "Can't reach the SwiftCue server. Retrying…" };
   }
   const { health } = status;
-  const off = [
-    health.stt ? "" : "Transcription is off on the server",
-    options.aiEnabled && !health.ai ? "AI answers are off on the server" : "",
-  ].filter(Boolean);
-  if (off.length) return { tone: "warn", title: "Server online", detail: `${off.join(". ")}.` };
+  if (options.aiEnabled && !health.ai) return { tone: "warn", title: "Server online", detail: "AI answers are off on the server (no OpenAI key)." };
   if (options.signInNeeded) return { tone: "warn", title: "Server online", detail: "Sign in under Settings → Account." };
-  return { tone: "ok", title: "Server online", detail: options.aiEnabled ? "Transcription and AI answers are ready." : "Transcription is ready." };
+  return { tone: "ok", title: "Server online", detail: options.aiEnabled ? "AI answers are ready." : "AI answers are off in Settings." };
 }
 
 /** The sidebar line: a coloured dot, the state, and Retry while the server can't be reached. */
@@ -69,7 +65,7 @@ export function useServerNotices(status: ServerStatus): [Notice | null, () => vo
     if (now === "checking") return; // keep the last settled state
     previous.current = now;
     if (now === "offline" && before !== "offline") {
-      setNotice({ id: ++id.current, tone: "error", text: "Can't reach the SwiftCue server. Cloud transcription and AI answers are paused. Retrying…" });
+      setNotice({ id: ++id.current, tone: "error", text: "Can't reach the SwiftCue server. AI answers are paused; transcription continues on this device. Retrying…" });
     } else if (now === "online" && before === "offline") {
       setNotice({ id: ++id.current, tone: "ok", text: "Connected to the SwiftCue server again." });
     } else if (now === "off") {

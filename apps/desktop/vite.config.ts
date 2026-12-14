@@ -2,6 +2,7 @@ import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import { readFileSync } from "node:fs";
+import { tesseractData } from "../../packages/app/vite/tesseractData";
 
 const here = (relative: string) => fileURLToPath(new URL(relative, import.meta.url));
 
@@ -16,8 +17,8 @@ const builtInHttp = serverUrl.startsWith("http://") ? ` ${serverUrl}` : "";
 
 /**
  * Production only: dev needs Vite's inline hot-reload script, which this policy would block.
- * - wasm-unsafe-eval: local Whisper runs on WebAssembly.
- * - connect-src https:/wss:: the user's SwiftCue server, Deepgram, and Hugging Face model downloads.
+ * - wasm-unsafe-eval: Whisper (speech-to-text) and Tesseract (OCR) run on WebAssembly, on this device.
+ * - connect-src https:: the user's SwiftCue server, and the one-time Whisper model download from Hugging Face.
  */
 const CSP = [
   "default-src 'self'",
@@ -25,7 +26,7 @@ const CSP = [
   "worker-src 'self' blob:",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
-  `connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*${builtInHttp}`,
+  `connect-src 'self' https: http://localhost:* http://127.0.0.1:*${builtInHttp}`,
 ].join("; ");
 
 function contentSecurityPolicy(): Plugin {
@@ -45,12 +46,12 @@ export default defineConfig({
   define: { __SWIFTCUE_VERSION__: JSON.stringify(version), __SWIFTCUE_SERVER_URL__: JSON.stringify(serverUrl) },
   root: here("./renderer"),
   base: "./",
-  plugins: [react(), contentSecurityPolicy()],
+  plugins: [react(), contentSecurityPolicy(), tesseractData()],
   server: { port: Number(process.env.SWIFTCUE_DEV_PORT) || 5184, strictPort: true },
   worker: { format: "es" },
   // Loaded lazily (Whisper worker, document parsers). Declaring them stops the dev server
   // from discovering them mid-session and reloading the page.
-  optimizeDeps: { include: ["@huggingface/transformers", "pdfjs-dist", "mammoth/mammoth.browser.js"] },
+  optimizeDeps: { include: ["@huggingface/transformers", "pdfjs-dist", "mammoth/mammoth.browser.js", "tesseract.js"] },
   build: {
     outDir: here("./out/renderer"),
     emptyOutDir: true,

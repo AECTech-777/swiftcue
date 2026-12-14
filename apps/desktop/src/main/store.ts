@@ -4,12 +4,10 @@ import path from "node:path";
 import type { DesktopStoreKey } from "../shared/ipc";
 
 /**
- * JSON files in the app's data folder, one per key. The file names match
- * the 0.1 desktop app, so existing stories carry over.
+ * JSON files in the app's data folder, one per key. Files from older versions
+ * (stories.json, routine.json) are left alone and no longer read.
  */
 const FILES: Record<DesktopStoreKey, string> = {
-  stories: "stories.json",
-  routine: "routine.json",
   settings: "settings.json",
   documents: "documents.json",
   sessions: "sessions.json",

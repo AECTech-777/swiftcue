@@ -1,11 +1,12 @@
-import type { Cue, SpeechFlag, SpeechReport } from "./types";
+import type { SpeechFlag, SpeechReport } from "./types";
 import { tokenize, wordCount } from "./text";
 
 const FILLERS = ["um", "uh", "er", "ah", "basically"];
 const FILLER_PHRASES = ["you know", "sort of", "kind of"];
 const VAGUE = ["a lot", "some", "various", "significant", "several", "things", "stuff"];
 
-export function reflect(spoken: string, cue: Cue | null, durationMs: number | null): SpeechReport {
+/** Checks one stretch of the candidate's speech: fillers, vague words and pace. */
+export function reflect(spoken: string, durationMs: number | null): SpeechReport {
   const text = spoken.trim();
   const flags: SpeechFlag[] = [];
   if (!text) return { flags, words: 0, wordsPerMinute: null };
@@ -41,7 +42,7 @@ export function reflect(spoken: string, cue: Cue | null, durationMs: number | nu
     if (wordsPerMinute > 175) {
       flags.push({
         kind: "pace",
-        detail: `${wordsPerMinute} words per minute. Slow the result.`,
+        detail: `${wordsPerMinute} words per minute. Slow down.`,
         evidence: text,
       });
     } else if (wordsPerMinute < 90) {
@@ -53,17 +54,6 @@ export function reflect(spoken: string, cue: Cue | null, durationMs: number | nu
     }
   }
 
-  if (cue?.status === "ready" && cue.number) {
-    const metricToken = cue.number.toLowerCase();
-    const saidNumber = /\d/.test(text) || lower.includes(metricToken);
-    if (!saidNumber) {
-      flags.push({
-        kind: "missing_number",
-        detail: `You have not said the number from this story (${cue.number}).`,
-        evidence: text,
-      });
-    }
-  }
 
   return { flags, words, wordsPerMinute };
 }

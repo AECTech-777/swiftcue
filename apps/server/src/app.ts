@@ -1,41 +1,33 @@
-import Anthropic from "@anthropic-ai/sdk";
-import {
-  CLOUD_MODELS,
-  DEFAULT_CLOUD_MODEL,
-  modelForPlan,
-  type ApiError,
-  type AuthResponse,
-  type HealthResponse,
-  type ModelsResponse,
-  type SttTokenResponse,
-  type SttUsageResponse,
-  type UsageKind,
-} from "@swiftcue/shared";
+import { createHash } from "node:crypto";
+import { type ApiError, type AuthResponse, type HealthResponse, type UsageKind } from "@swiftcue/shared";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { AccountError, Accounts, type User } from "./accounts";
-import { parseAnswerRequest, streamAnswer, type Metering } from "./answer";
+import { mountAdmin } from "./admin";
+import { createAi, DEFAULT_OPENAI_MODEL, readEffort, type AiConfig, type Metering } from "./ai";
+import { parseAnswerRequest, streamAnswer } from "./answer";
 import { Billing, billingPage, type BillingConfig } from "./billing";
 import { CrashStore, parseErrorReport } from "./crash";
 import { parseReportRequest, streamReport } from "./report";
 import { parseSolveRequest, streamSolve } from "./solve";
+import { DEFAULT_LIMIT_USD, SpendLedger, type Prices, type RequestKind } from "./spend";
 import { SERVER_VERSION } from "./version";
+import type { ReasoningEffort } from "openai/resources/shared";
 
 export interface ServerConfig {
-  deepgramApiKey: string | null;
-  /** REST base, e.g. https://api.deepgram.com. Overridable for tests. */
-  deepgramApiUrl: string;
-  /** Streaming endpoint handed to clients. */
-  deepgramListenUrl: string;
-  anthropicApiKey: string | null;
+  openaiApiKey: string | null;
   /** Overridable for tests; null uses the SDK default. */
-  anthropicBaseUrl: string | null;
+  openaiBaseUrl: string | null;
+  /** The model every answer, solve and report uses (OPENAI_MODEL). The app cannot choose. */
+  openaiModel: string;
+  /** Reasoning effort for live answers (OPENAI_REASONING_EFFORT). Null: send none. */
+  openaiEffort: ReasoningEffort | null;
+  /** Reasoning effort for screen solves and reports (OPENAI_DEEP_EFFORT). Null: send none. */
+  openaiDeepEffort: ReasoningEffort | null;
   /** Without accounts: when set, clients must send `Authorization: Bearer <key>`. */
   clientKey: string | null;
   allowedOrigins: string[];
-  /** Speech token requests allowed per client IP per minute. */
-  rateLimitPerMinute: number;
   /** AI answers, screen solves and reports allowed per client IP per minute. */
   answerRateLimitPerMinute: number;
   /**
@@ -45,8 +37,6 @@ export interface ServerConfig {
   trustProxyHops?: number;
   /** New accounts allowed per client address per 24 hours (SIGNUPS_PER_IP_PER_DAY). */
   signupsPerIpPerDay?: number;
-  tokenTtlSeconds: number;
-  fetch: typeof fetch;
   /** One line per answer (model, first-word time, token and cache usage). Null for silence. */
   log?: ((line: string) => void) | null;
   /**
@@ -58,29 +48,40 @@ export interface ServerConfig {
   billing?: BillingConfig | null;
   /** Folder for crash reports. Null turns the crash endpoints off. */
   crashDir?: string | null;
+  /**
+   * SQLite file for the OpenAI usage ledger and the spending limit (USAGE_DB). Default: in memory,
+   * which forgets the month's spend on restart; configFromEnv uses data/usage.db.
+   */
+  usageDb?: string | null;
+  /** The monthly OpenAI spending limit in US dollars until one is saved on the status page (SPEND_LIMIT_USD). */
+  spendLimitUsd?: number;
+  /** Token prices for the configured model (OPENAI_PRICE_INPUT, _CACHED, _OUTPUT), US$ per million. */
+  openaiPrices?: Prices | null;
+  /** Signs in to the status page at /admin (ADMIN_TOKEN). Null: the page is off. */
+  adminToken?: string | null;
   /** Clock, for tests. */
   now?: () => number;
 }
 
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const stripeReady = env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET && env.STRIPE_PRICE_PRO && env.STRIPE_PRICE_CREDITS;
+  // An explicit "off" for answers turns reasoning off everywhere (a model without reasoning).
+  const effort = readEffort(env.OPENAI_REASONING_EFFORT, "low");
+  const reasoningOff = (env.OPENAI_REASONING_EFFORT ?? "").trim().toLowerCase() === "off";
   return {
-    deepgramApiKey: env.DEEPGRAM_API_KEY || null,
-    deepgramApiUrl: env.DEEPGRAM_API_URL || "https://api.deepgram.com",
-    deepgramListenUrl: env.DEEPGRAM_LISTEN_URL || "wss://api.deepgram.com/v1/listen",
-    anthropicApiKey: env.ANTHROPIC_API_KEY || null,
-    anthropicBaseUrl: env.ANTHROPIC_BASE_URL || null,
+    openaiApiKey: env.OPENAI_API_KEY || null,
+    openaiBaseUrl: env.OPENAI_BASE_URL || null,
+    openaiModel: (env.OPENAI_MODEL || "").trim() || DEFAULT_OPENAI_MODEL,
+    openaiEffort: effort,
+    openaiDeepEffort: readEffort(env.OPENAI_DEEP_EFFORT, reasoningOff ? null : "medium"),
     clientKey: env.SWIFTCUE_CLIENT_KEY || null,
     allowedOrigins: (env.ALLOWED_ORIGINS || "app://swiftcue,http://localhost:5184,http://localhost:5185")
       .split(",")
       .map((origin) => origin.trim())
       .filter(Boolean),
-    rateLimitPerMinute: Number(env.RATE_LIMIT_PER_MINUTE) || 30,
     answerRateLimitPerMinute: Number(env.ANSWER_RATE_LIMIT_PER_MINUTE) || 60,
     trustProxyHops: Math.max(0, Math.floor(Number(env.TRUST_PROXY) || 0)),
     signupsPerIpPerDay: Math.floor(Number(env.SIGNUPS_PER_IP_PER_DAY)) || DEFAULT_SIGNUPS_PER_DAY,
-    tokenTtlSeconds: 30,
-    fetch: globalThis.fetch,
     log: (line) => console.log(`${new Date().toISOString()} ${line}`),
     accountsDb: env.ACCOUNTS_DB || null,
     billing:
@@ -94,35 +95,65 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
           }
         : null,
     crashDir: env.CRASH_DIR === "off" ? null : env.CRASH_DIR || "data/crashes",
+    usageDb: env.USAGE_DB || "data/usage.db",
+    spendLimitUsd: env.SPEND_LIMIT_USD !== undefined && env.SPEND_LIMIT_USD !== "" && Number.isFinite(Number(env.SPEND_LIMIT_USD)) ? Number(env.SPEND_LIMIT_USD) : DEFAULT_LIMIT_USD,
+    openaiPrices:
+      env.OPENAI_PRICE_INPUT && env.OPENAI_PRICE_OUTPUT
+        ? {
+            input: Number(env.OPENAI_PRICE_INPUT),
+            cachedInput: Number(env.OPENAI_PRICE_CACHED ?? env.OPENAI_PRICE_INPUT),
+            output: Number(env.OPENAI_PRICE_OUTPUT),
+          }
+        : null,
+    adminToken: (env.ADMIN_TOKEN || "").trim() || null,
   };
 }
-
-/** Longest a single usage report may claim: a little over the app's one-minute interval. */
-const MAX_STT_REPORT_SECONDS = 75;
 
 /** New accounts per address per day, unless SIGNUPS_PER_IP_PER_DAY says otherwise. Leaves room for a shared office or campus network. */
 const DEFAULT_SIGNUPS_PER_DAY = 5;
 
 export function createApp(config: ServerConfig, version = SERVER_VERSION) {
   const app = new Hono();
-  const tokenLimiter = limiter(config.rateLimitPerMinute);
   const answerLimiter = limiter(config.answerRateLimitPerMinute);
   const authLimiter = limiter(10);
   const signups = windowCounter(config.signupsPerIpPerDay ?? DEFAULT_SIGNUPS_PER_DAY, 24 * 3600 * 1000);
   const crashLimiter = limiter(10);
-  const anthropic = config.anthropicApiKey
-    ? new Anthropic({
-        apiKey: config.anthropicApiKey,
-        ...(config.anthropicBaseUrl ? { baseURL: config.anthropicBaseUrl } : {}),
-        // One quick retry: a live answer that arrives late is worth little.
-        maxRetries: 1,
-        timeout: 60_000,
-      })
-    : null;
+  const ai = createAi({
+    apiKey: config.openaiApiKey,
+    baseUrl: config.openaiBaseUrl,
+    model: config.openaiModel,
+    effort: config.openaiEffort,
+    deepEffort: config.openaiDeepEffort,
+  });
   const accounts = config.accountsDb ? new Accounts(config.accountsDb, config.now) : null;
   const billing = accounts && config.billing ? new Billing(config.billing, accounts) : null;
   const crashes = config.crashDir ? new CrashStore(config.crashDir) : null;
   const log = config.log ?? null;
+  const ledger = new SpendLedger(config.usageDb ?? ":memory:", {
+    defaultLimitUsd: config.spendLimitUsd ?? DEFAULT_LIMIT_USD,
+    envPrices: config.openaiPrices ? { model: config.openaiModel, prices: config.openaiPrices } : null,
+    now: config.now,
+  });
+  const live = {
+    startedAt: Date.now(),
+    inFlight: 0,
+    lastSuccessAt: null as number | null,
+    lastError: null as { at: number; message: string } | null,
+  };
+
+  /** The AI client for one request: its end is written to the usage ledger, with who made it. */
+  function tracked(base: AiConfig, kind: RequestKind, userId: string | null): AiConfig {
+    live.inFlight += 1;
+    return {
+      ...base,
+      onFinish: ({ error, ...finished }) => {
+        live.inFlight = Math.max(0, live.inFlight - 1);
+        if (finished.outcome === "error") live.lastError = { at: Date.now(), message: error ?? "The request failed." };
+        else if (finished.outcome !== "cancelled") live.lastSuccessAt = Date.now();
+        ledger.record({ ...finished, kind, userId });
+      },
+    };
+  }
 
   app.use(
     "*",
@@ -152,8 +183,8 @@ export function createApp(config: ServerConfig, version = SERVER_VERSION) {
   }
 
   function limitReached(c: Context, kind: UsageKind) {
-    const what = kind === "answer" ? "AI answers" : kind === "solve" ? "screen solves" : "cloud transcription";
-    return fail(c, 402, "limit_reached", `You've used this month's ${what}. Upgrade to Pro or buy credits in Settings, or switch to Local mode.`);
+    const what = kind === "answer" ? "AI answers" : "screen solves";
+    return fail(c, 402, "limit_reached", `You've used this month's ${what}. Upgrade to Pro or buy credits in Settings.`);
   }
 
   // ---------- Status ----------
@@ -162,16 +193,11 @@ export function createApp(config: ServerConfig, version = SERVER_VERSION) {
     const body: HealthResponse = {
       ok: true,
       version,
-      stt: config.deepgramApiKey !== null,
-      ai: anthropic !== null,
+      ai: ai !== null,
+      model: config.openaiModel,
       accounts: accounts !== null,
       billing: billing !== null,
     };
-    return c.json(body);
-  });
-
-  app.get("/v1/ai/models", (c) => {
-    const body: ModelsResponse = { default: DEFAULT_CLOUD_MODEL, models: CLOUD_MODELS };
     return c.json(body);
   });
 
@@ -258,71 +284,21 @@ export function createApp(config: ServerConfig, version = SERVER_VERSION) {
   app.get("/billing/done", (c) => c.html(billingPage(true)));
   app.get("/billing/cancelled", (c) => c.html(billingPage(false)));
 
-  // ---------- Speech-to-text ----------
-
-  app.post("/v1/stt/token", async (c) => {
-    const who = caller(c);
-    if (who instanceof Response) return who;
-    if (!tokenLimiter(ipOf(c))) return fail(c, 429, "rate_limited", "Too many token requests. Wait a minute and try again.");
-    if (!config.deepgramApiKey) return fail(c, 503, "not_configured", "Cloud transcription is not configured on this server.");
-    if (who.user && accounts && !accounts.canUse(who.user, "sttSeconds", 1)) return limitReached(c, "sttSeconds");
-    let upstream: Response;
-    try {
-      upstream = await config.fetch(`${config.deepgramApiUrl}/v1/auth/grant`, {
-        method: "POST",
-        headers: { Authorization: `Token ${config.deepgramApiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ ttl_seconds: config.tokenTtlSeconds }),
-      });
-    } catch {
-      return fail(c, 502, "upstream", "The speech provider could not be reached.");
-    }
-    if (!upstream.ok) {
-      return fail(c, 502, "upstream", `The speech provider refused the token request (${upstream.status}).`);
-    }
-    const grant = (await upstream.json().catch(() => null)) as { access_token?: unknown; expires_in?: unknown } | null;
-    if (!grant || typeof grant.access_token !== "string") {
-      return fail(c, 502, "upstream", "The speech provider returned no token.");
-    }
-    const body: SttTokenResponse = {
-      token: grant.access_token,
-      expiresIn: typeof grant.expires_in === "number" ? grant.expires_in : config.tokenTtlSeconds,
-      listenUrl: config.deepgramListenUrl,
-    };
-    c.header("Cache-Control", "no-store");
-    return c.json(body);
-  });
-
-  /**
-   * The app reports how long it streamed, about once a minute while listening.
-   * Audio goes straight from the app to Deepgram, so this is how transcription is metered.
-   */
-  app.post("/v1/stt/usage", async (c) => {
-    const who = caller(c);
-    if (who instanceof Response) return who;
-    if (!who.user || !accounts) return c.json({ remainingSeconds: Number.MAX_SAFE_INTEGER } satisfies SttUsageResponse);
-    const body = (await c.req.json().catch(() => null)) as { seconds?: unknown } | null;
-    const seconds = Math.min(MAX_STT_REPORT_SECONDS, Math.max(0, Math.round(Number(body?.seconds) || 0)));
-    accounts.record(who.user.id, "sttSeconds", seconds);
-    const remainingSeconds = accounts.remaining(accounts.user(who.user.id)!, "sttSeconds");
-    if (remainingSeconds <= 0) return limitReached(c, "sttSeconds");
-    return c.json({ remainingSeconds } satisfies SttUsageResponse);
-  });
-
   // ---------- AI: answers, screen solves, reports ----------
 
   /** Shared checks for the AI routes. Returns the request and its metering, or a response. */
-  async function aiRoute<T extends { model: string }>(c: Context, kind: UsageKind, parse: (raw: unknown) => T | string) {
+  async function aiRoute<T>(c: Context, kind: UsageKind, requestKind: RequestKind, parse: (raw: unknown) => T | string) {
     const who = caller(c);
     if (who instanceof Response) return who;
     if (!answerLimiter(ipOf(c))) return fail(c, 429, "rate_limited", "Too many requests. Wait a minute and try again.");
-    if (!anthropic) return fail(c, 503, "not_configured", "Cloud AI is not configured on this server.");
+    if (!ai) return fail(c, 503, "not_configured", "AI answers are not configured on this server (OPENAI_API_KEY).");
     const request = parse(await c.req.json().catch(() => null));
     if (typeof request === "string") return fail(c, 400, "bad_request", request);
+    if (ledger.overLimit()) {
+      return fail(c, 503, "spend_limit", "This server has reached its monthly OpenAI spending limit. AI answers resume next month, or when the server's administrator raises the limit.");
+    }
     const user = who.user;
-    if (!user || !accounts) return { client: anthropic, request, metering: null };
-    // The plan decides the model: Free runs on its own model whatever the app asks for.
-    // The stream's "start" event names the model that ran.
-    request.model = modelForPlan(user.plan, request.model);
+    if (!user || !accounts) return { ai: tracked(ai, requestKind, null), request, cacheKey: null, metering: null };
     // Hold a unit now, so requests started together can't all pass the check;
     // it is counted when the first words arrive, and freed if none do.
     const release = accounts.reserve(user, kind);
@@ -334,25 +310,25 @@ export function createApp(config: ServerConfig, version = SERVER_VERSION) {
       },
       onEnd: release,
     };
-    return { client: anthropic, request, metering };
+    return { ai: tracked(ai, requestKind, user.id), request, cacheKey: cacheKeyFor(user.id), metering };
   }
 
   app.post("/v1/answer", bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => fail(c, 400, "bad_request", "The request is too large.") }), async (c) => {
-    const route = await aiRoute(c, "answer", parseAnswerRequest);
+    const route = await aiRoute(c, "answer", "answer", parseAnswerRequest);
     if (route instanceof Response) return route;
-    return streamAnswer(c, route.client, route.request, log, route.metering);
+    return streamAnswer(c, route.ai, route.request, route.cacheKey, log, route.metering);
   });
 
-  app.post("/v1/solve", bodyLimit({ maxSize: 8 * 1024 * 1024, onError: (c) => fail(c, 400, "bad_request", "The screenshot is too large.") }), async (c) => {
-    const route = await aiRoute(c, "solve", parseSolveRequest);
+  app.post("/v1/solve", bodyLimit({ maxSize: 256 * 1024, onError: (c) => fail(c, 400, "bad_request", "The screenshot text is too large.") }), async (c) => {
+    const route = await aiRoute(c, "solve", "solve", parseSolveRequest);
     if (route instanceof Response) return route;
-    return streamSolve(c, route.client, route.request, log, route.metering);
+    return streamSolve(c, route.ai, route.request, route.cacheKey, log, route.metering);
   });
 
   app.post("/v1/report", bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => fail(c, 400, "bad_request", "The session is too large.") }), async (c) => {
-    const route = await aiRoute(c, "answer", parseReportRequest);
+    const route = await aiRoute(c, "answer", "report", parseReportRequest);
     if (route instanceof Response) return route;
-    return streamReport(c, route.client, route.request, log, route.metering);
+    return streamReport(c, route.ai, route.request, route.cacheKey, log, route.metering);
   });
 
   // ---------- Crash reports (only from users who turned them on) ----------
@@ -380,7 +356,36 @@ export function createApp(config: ServerConfig, version = SERVER_VERSION) {
     return c.json({ ok: true, id });
   });
 
-  return Object.assign(app, { services: { accounts, billing, crashes } });
+  // ---------- Status page ----------
+
+  mountAdmin(app, {
+    adminToken: config.adminToken ?? null,
+    ledger,
+    accounts,
+    ipOf,
+    status: () => ({
+      version,
+      startedAt: live.startedAt,
+      model: config.openaiModel,
+      effort: config.openaiEffort ?? "off",
+      deepEffort: config.openaiDeepEffort ?? "off",
+      aiConfigured: ai !== null,
+      accounts: accounts !== null,
+      billing: billing !== null,
+      crashReports: crashes !== null,
+      rateLimitPerMinute: config.answerRateLimitPerMinute,
+      inFlight: live.inFlight,
+      lastSuccessAt: live.lastSuccessAt,
+      lastError: live.lastError,
+    }),
+  });
+
+  return Object.assign(app, { services: { accounts, billing, crashes, ledger } });
+}
+
+/** A stable, non-reversible key per user, so OpenAI's prompt cache keeps one candidate's requests together. */
+function cacheKeyFor(userId: string): string {
+  return `swiftcue-${createHash("sha256").update(userId).digest("hex").slice(0, 24)}`;
 }
 
 /** Counts events per address in a fixed window. `full` and `add` are separate, so a caller can count only successes. */

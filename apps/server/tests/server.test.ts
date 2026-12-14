@@ -5,92 +5,75 @@ import { configFromEnv, createApp, type ServerConfig } from "../src/app.ts";
 
 function config(overrides: Partial<ServerConfig> = {}): ServerConfig {
   return {
-    deepgramApiKey: "dg-key",
-    deepgramApiUrl: "https://dg.test",
-    deepgramListenUrl: "wss://dg.test/v1/listen",
-    anthropicApiKey: null,
-    anthropicBaseUrl: null,
+    openaiApiKey: null,
+    openaiBaseUrl: null,
+    openaiModel: "gpt-test",
+    openaiEffort: "low",
+    openaiDeepEffort: "medium",
     answerRateLimitPerMinute: 60,
     clientKey: null,
     allowedOrigins: ["app://swiftcue"],
-    rateLimitPerMinute: 30,
-    tokenTtlSeconds: 30,
-    fetch: async () => Response.json({ access_token: "jwt-123", expires_in: 30 }),
     ...overrides,
   };
 }
 
+/**
+ * An AI request on a server with no OpenAI key: 503 means it got past the caller and rate checks,
+ * 429 that it was rate limited, 401 that it lacked the client key. OpenAI is never called.
+ */
 const post = (app: ReturnType<typeof createApp>, headers: Record<string, string> = {}) =>
-  app.request("/v1/stt/token", { method: "POST", headers });
+  app.request("/v1/answer", { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: "{}" });
 
-test("health reports whether cloud speech is configured", async () => {
-  const on = await (await createApp(config()).request("/health")).json();
-  const off = await (await createApp(config({ deepgramApiKey: null })).request("/health")).json();
-  assert.equal(on.stt, true);
-  assert.equal(off.stt, false);
-});
-
-test("health reports the version in the server's package.json", async () => {
+test("health reports the AI, the model and the version, and no speech-to-text (it runs on the device)", async () => {
+  const on = await (await createApp(config({ openaiApiKey: "sk-key" })).request("/health")).json();
+  const off = await (await createApp(config()).request("/health")).json();
+  assert.equal(on.ai, true);
+  assert.equal(off.ai, false);
+  assert.equal(on.model, "gpt-test");
+  assert.equal("stt" in on, false);
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
-  const health = await (await createApp(config()).request("/health")).json();
-  assert.equal(health.version, pkg.version);
+  assert.equal(on.version, pkg.version);
 });
 
-test("token endpoint calls the grant API with the server key and returns a short-lived token", async () => {
-  let seen: { url: string; init?: RequestInit } | null = null;
-  const app = createApp(
-    config({
-      fetch: async (url, init) => {
-        seen = { url: String(url), init };
-        return Response.json({ access_token: "jwt-123", expires_in: 30 });
-      },
-    }),
-  );
-  const res = await post(app);
-  assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { token: "jwt-123", expiresIn: 30, listenUrl: "wss://dg.test/v1/listen" });
-  assert.equal(res.headers.get("Cache-Control"), "no-store");
-  assert.equal(seen!.url, "https://dg.test/v1/auth/grant");
-  assert.equal((seen!.init!.headers as Record<string, string>).Authorization, "Token dg-key");
-  assert.deepEqual(JSON.parse(String(seen!.init!.body)), { ttl_seconds: 30 });
+test("the speech token routes are gone, and the API key never appears in a response", async () => {
+  const app = createApp(config({ openaiApiKey: "sk-secret-key" }));
+  assert.equal((await app.request("/v1/stt/token", { method: "POST" })).status, 404);
+  assert.equal((await app.request("/v1/stt/usage", { method: "POST" })).status, 404);
+  for (const path of ["/health", "/v1/answer"]) {
+    const body = await (await app.request(path, path === "/health" ? {} : { method: "POST", body: "{}" })).text();
+    assert.equal(body.includes("sk-secret-key"), false);
+  }
 });
 
-test("the API key never appears in a response", async () => {
-  const body = await (await post(createApp(config()))).text();
-  assert.equal(body.includes("dg-key"), false);
-});
-
-test("not configured, upstream failure, and client key are reported as errors", async () => {
-  assert.equal((await post(createApp(config({ deepgramApiKey: null })))).status, 503);
-  assert.equal((await post(createApp(config({ fetch: async () => new Response("no", { status: 401 }) })))).status, 502);
-  assert.equal((await post(createApp(config({ fetch: async () => { throw new Error("down"); } })))).status, 502);
+test("not configured and the client key are reported as errors", async () => {
+  assert.equal((await post(createApp(config()))).status, 503);
   const locked = createApp(config({ clientKey: "secret" }));
   assert.equal((await post(locked)).status, 401);
-  assert.equal((await post(locked, { Authorization: "Bearer secret" })).status, 200);
+  assert.equal((await post(locked, { Authorization: "Bearer secret" })).status, 503);
 });
 
-test("token requests are rate limited", async () => {
-  const app = createApp(config({ rateLimitPerMinute: 2 }));
-  assert.equal((await post(app)).status, 200);
-  assert.equal((await post(app)).status, 200);
+test("AI requests are rate limited", async () => {
+  const app = createApp(config({ answerRateLimitPerMinute: 2 }));
+  assert.equal((await post(app)).status, 503);
+  assert.equal((await post(app)).status, 503);
   assert.equal((await post(app)).status, 429);
 });
 
 test("behind a trusted proxy, each client gets its own limit, and forged addresses don't help", async () => {
-  const app = createApp(config({ rateLimitPerMinute: 2, trustProxyHops: 1 }));
+  const app = createApp(config({ answerRateLimitPerMinute: 2, trustProxyHops: 1 }));
   const from = (forwarded: string) => post(app, { "X-Forwarded-For": forwarded });
-  assert.equal((await from("203.0.113.1")).status, 200);
-  assert.equal((await from("203.0.113.1")).status, 200);
+  assert.equal((await from("203.0.113.1")).status, 503);
+  assert.equal((await from("203.0.113.1")).status, 503);
   assert.equal((await from("203.0.113.1")).status, 429);
-  assert.equal((await from("203.0.113.2")).status, 200, "another user behind the same proxy is not blocked");
+  assert.equal((await from("203.0.113.2")).status, 503, "another user behind the same proxy is not blocked");
   // The client put a fake address first; the proxy appended the real one.
   assert.equal((await from("198.51.100.9, 203.0.113.1")).status, 429, "only the proxy's entry counts");
 });
 
 test("without a trusted proxy, X-Forwarded-For is ignored", async () => {
-  const app = createApp(config({ rateLimitPerMinute: 2 }));
-  assert.equal((await post(app, { "X-Forwarded-For": "203.0.113.1" })).status, 200);
-  assert.equal((await post(app, { "X-Forwarded-For": "203.0.113.2" })).status, 200);
+  const app = createApp(config({ answerRateLimitPerMinute: 2 }));
+  assert.equal((await post(app, { "X-Forwarded-For": "203.0.113.1" })).status, 503);
+  assert.equal((await post(app, { "X-Forwarded-For": "203.0.113.2" })).status, 503);
   assert.equal((await post(app, { "X-Forwarded-For": "203.0.113.3" })).status, 429);
 });
 

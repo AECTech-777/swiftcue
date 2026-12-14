@@ -1,4 +1,3 @@
-import { CLOUD_MODELS } from "@swiftcue/shared";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "../answer/Markdown";
 import { providerFor } from "../answer/useAnswers";
@@ -108,8 +107,7 @@ function SessionReport({
   useEffect(() => () => abort.current?.abort(), []);
 
   const fillers = coaching.fillers.reduce((n, f) => n + f.count, 0);
-  const modelLabel =
-    settings.mode === "cloud" ? (CLOUD_MODELS.find((m) => m.id === settings.cloudModel)?.label ?? "Claude") : `Ollama ${settings.ollamaModel}`.trim();
+  const modelLabel = "The AI";
 
   async function writeDebrief() {
     const provider = providerFor(settings);
@@ -126,9 +124,8 @@ function SessionReport({
     try {
       await provider.report(
         {
-          model: settings.mode === "cloud" ? settings.cloudModel : settings.ollamaModel || "ollama",
           transcript: session.lines.map((line) => ({ speaker: line.speaker, text: line.text })),
-          questions: session.questions.map((q) => ({ question: q.question, story: q.story })),
+          questions: session.questions.map((q) => ({ question: q.question })),
           coaching: coachingText(coaching),
         },
         {
@@ -178,7 +175,7 @@ function SessionReport({
         <div>
           <h2>{sessionTitle(session)}</h2>
           <p className="faint">
-            {new Date(session.startedAt).toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })} · {session.mode === "cloud" ? "Cloud" : "Local"} mode
+            {new Date(session.startedAt).toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })}
           </p>
         </div>
         <div className="row-actions" style={{ marginTop: 0 }}>
@@ -226,7 +223,7 @@ function SessionReport({
         <header className="card-head">
           <SparkIcon />
           AI debrief
-          {session.report ? <span className="tag">{CLOUD_MODELS.find((m) => m.id === session.report!.model)?.label ?? (session.report.model || modelLabel)}</span> : null}
+          {session.report ? <span className="tag">{session.report.model || "OpenAI"}</span> : null}
           <span className="spacer" />
           {debrief.status === "writing" ? (
             <button type="button" className="btn sm ghost" onClick={() => {
@@ -283,9 +280,7 @@ function SessionReport({
                   <summary>
                     <span className="q">{q.question}</span>
                     <span className="tag">{q.kind.replace("_", " ")}</span>
-                    <span className={q.story ? "tag live" : "tag warn"}>{q.story ?? "No story on file"}</span>
                   </summary>
-                  {q.claim ? <p className="claim">Cue: {q.claim}</p> : null}
                   {q.answer ? (
                     <div className="answer-text">
                       <Markdown text={q.answer} />

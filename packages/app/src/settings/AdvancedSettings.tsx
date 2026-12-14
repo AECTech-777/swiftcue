@@ -97,7 +97,7 @@ export function AdvancedSettings({
               </p>
             ) : null}
             <p className="faint" data-testid="server-address-note">
-              {serverSummary ? `${serverSummary.title}: ${serverSummary.detail} ` : "The server is used in Cloud mode. "}
+              {serverSummary ? `${serverSummary.title}: ${serverSummary.detail} ` : "The server writes AI answers. "}
               {settings.serverUrlCustom ? `Built-in server: ${builtIn}.` : null}
             </p>
             <div style={{ display: "flex", gap: 8, marginTop: 8 }}>

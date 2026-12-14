@@ -1,15 +1,15 @@
 # SwiftCue roadmap: version 1
 
-Version 1 targets **Windows desktop** and a **web app** from one codebase, with **cloud mode** and **local mode**. The bar is feature parity with LockedIn AI's core interview copilot. The difference is grounding: answers are built on the user's own confirmed stories and never claim experience they don't have.
+Version 1 targets **Windows desktop** and a **web app** from one codebase, with one design: speech, documents and screenshots are read on the device, and only text goes to the SwiftCue server, which answers with OpenAI (Phase 6 replaced the earlier cloud and local modes). The bar is feature parity with LockedIn AI's core interview copilot. The difference is grounding: answers are built on the user's own resume and documents and never claim experience they don't have.
 
 ## Scope
 
 In version 1:
 
 - Live copilot. It hears the interviewer and you separately, detects the question, and streams an answer.
-- Grounding in confirmed stories, routine answers, resume and job description. The "Do not claim" guard stays.
+- Grounding in the resume, job description and notes. (Stories, routine answers and the "Do not claim" guard were removed in Phase 6.)
 - Coding copilot. It captures the problem from the screen and gives a solution with an explanation and complexity.
-- Speech coaching while you answer: filler words, vague wording, missing number, pace.
+- Speech coaching while you answer: filler words, vague wording, pace.
 - Session history: transcript, summary and report.
 - Overlay: always on top, click-through, adjustable opacity, global hotkeys, hidden from screen capture.
 
@@ -21,7 +21,7 @@ Not in version 1: mock interviews, career tools (resume, cover letter, job track
 
 ```
 packages/
-  engine/    On-device analysis: question detection, story retrieval, cue, speech check.
+  engine/    On-device analysis: question detection, follow-ups, speech check, coaching.
              Pure TypeScript with no network calls; a test enforces this.
   app/       The React interface, shared by desktop and web. It talks to its host
              only through the Platform interface (packages/app/src/platform.tsx).
@@ -167,14 +167,24 @@ Still to do, because each needs an outside account or a purchase:
 - Password reset by email, which needs an email service.
 - Optional cloud sync of history.
 
+### Phase 6: OpenAI and text-only (done)
+
+- **One path, no modes.** Cloud and local modes are gone. Ollama, Claude and Deepgram are removed.
+- **Speech to text:** Whisper (tiny.en or base.en) on the device, through transformers.js, for every session. The speech-token and transcription-usage routes are removed from the server, and transcription is no longer metered.
+- **Documents:** PDF, Word and text are extracted on the device as before. Images, and PDFs with no text layer (rendered at 200 dpi, up to 12 pages), are read with Tesseract OCR, bundled with the app (`tesseract.js` 7, LSTM English model served from the app at `tesseract/eng.traineddata.gz`).
+- **Screen solver:** the screenshot is read with OCR on the device; only the text goes to `POST /v1/solve`. The dashboard shows the text that was read.
+- **Server:** `apps/server` calls OpenAI's Responses API with the official `openai` SDK, streaming, `store: false`. The model is `OPENAI_MODEL` (default `gpt-5.4-mini`) for every plan, with `OPENAI_REASONING_EFFORT` for answers and `OPENAI_DEEP_EFFORT` for solutions and debriefs. The rules and documents are the instructions; with accounts on, each user gets a `prompt_cache_key`. Accounts, metering, Stripe, crash reports, Docker and Fly.io are unchanged.
+- **Stories removed:** the Stories page, the cue card, routine answers and "Do not claim" are gone. The answer card shows the question it heard and the answer.
+- **History:** a question that settles in two parts (Whisper's first segment, then the whole question) is kept once.
+- **Status page:** `/admin`, behind `ADMIN_TOKEN`, shows estimated OpenAI spend and its patterns (daily by type, by hour, per request type, per user), the server's state and the latest requests (metadata only). A monthly spending limit, $10 by default and set on the page, stops OpenAI calls when reached.
+
 ## Decisions
 
 | Decision | Proposal |
 | --- | --- |
-| Cloud speech-to-text | **Decided:** Deepgram Nova-3 |
-| Cloud AI | **Decided:** Claude by default, with a model picker. Behind `AnswerProvider`. |
-| Local speech-to-text | **Decided:** Whisper tiny.en or base.en through transformers.js (it replaced whisper.cpp; see Phase 2) |
-| Local AI | **Decided:** Ollama, with the user's choice of model |
+| Speech-to-text | **Decided (Phase 6):** Whisper tiny.en or base.en on the device, through transformers.js. Deepgram was removed. |
+| AI | **Decided (Phase 6):** OpenAI through the SwiftCue server; the model is set on the server (`OPENAI_MODEL`). Claude and Ollama were removed. |
+| OCR | **Decided (Phase 6):** Tesseract (tesseract.js) on the device, for images, scanned PDFs and screen captures. |
 | Server hosting | Any Node host. Fly.io or Render keeps latency low. |
 | Auth | **Decided:** email and password accounts on the server (Phase 5). A server without `ACCOUNTS_DB` stays single-user. |
 | Billing | **Decided:** Stripe Checkout and the customer portal; Free, Pro and credit packs |

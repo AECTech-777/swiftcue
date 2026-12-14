@@ -1,4 +1,3 @@
-import type { RoutineAnswer, Story } from "@swiftcue/engine";
 import { buildProfileBlock, LIMITS, type DocumentKind } from "@swiftcue/shared";
 import { useRef, useState, type DragEvent } from "react";
 import { buildProfile } from "../answer/profile";
@@ -11,13 +10,9 @@ const KINDS: DocumentKind[] = ["resume", "job", "notes"];
 
 export function DocumentsPage({
   documents,
-  stories,
-  routine,
   onChange,
 }: {
   documents: ContextDocument[];
-  stories: Story[];
-  routine: RoutineAnswer[];
   onChange: (documents: ContextDocument[]) => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
@@ -28,7 +23,7 @@ export function DocumentsPage({
   const [armed, setArmed] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
 
-  const profile = buildProfile(stories, routine, documents);
+  const profile = buildProfile(documents);
   const tokens = approxTokens(buildProfileBlock(profile));
   const enabled = documents.filter((doc) => doc.enabled).length;
 
@@ -38,7 +33,9 @@ export function DocumentsPage({
     for (const file of Array.from(files)) {
       setBusy(`Reading ${file.name}…`);
       try {
-        const { text, source } = await extractFile(file);
+        const { text, source } = await extractFile(file, (p) =>
+          setBusy(`${file.name}: ${p.detail}${p.progress !== null ? ` ${Math.round(p.progress * 100)}%` : "…"}`),
+        );
         added.push({
           id: crypto.randomUUID(),
           title: file.name.replace(/\.[^.]+$/, ""),
@@ -71,7 +68,7 @@ export function DocumentsPage({
       <header className="page-head">
         <div className="page-title">
           <h1>Documents</h1>
-          <p>Your resume, the job description and notes. AI answers draw on them; files are read on this device.</p>
+          <p>Your resume, the job description and notes. Files and images are read on this device; only their text is sent with each question.</p>
         </div>
         <div className="page-actions">
           <button type="button" className="btn ghost" onClick={() => setPaste({ title: "", kind: "notes", text: "" })}>
@@ -87,7 +84,7 @@ export function DocumentsPage({
             type="file"
             hidden
             multiple
-            accept=".pdf,.docx,.txt,.md,application/pdf,text/plain"
+            accept=".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp,.bmp,application/pdf,text/plain,image/png,image/jpeg,image/webp,image/bmp"
             data-testid="document-file"
             onChange={(event) => {
               if (event.target.files?.length) void addFiles(event.target.files);
@@ -110,9 +107,8 @@ export function DocumentsPage({
           <div className="notice" data-testid="profile-summary">
             <SparkIcon />
             <span className="grow">
-              AI answers draw on {enabled} {enabled === 1 ? "document" : "documents"}, {profile.stories.length} confirmed{" "}
-              {profile.stories.length === 1 ? "story" : "stories"} and {profile.answers.length} written{" "}
-              {profile.answers.length === 1 ? "answer" : "answers"} — about {tokens.toLocaleString()} tokens.
+              AI answers draw on {enabled} {enabled === 1 ? "document" : "documents"}: about {tokens.toLocaleString()} tokens of
+              text sent with each question.
             </span>
           </div>
           {busy ? <p className="notice">{busy}</p> : null}
@@ -182,7 +178,10 @@ export function DocumentsPage({
             <div className="empty-drop">
               <BookIcon />
               <strong>Add your resume and the job description</strong>
-              <span>Drop PDF, Word or text files here, or use Add file. Answers then use your real experience and the role's requirements.</span>
+              <span>
+                Drop PDF, Word, text or image files here (a photo or screenshot of a job post works), or use Add file. Answers then use
+                your real experience and the role's requirements.
+              </span>
             </div>
           ) : null}
 

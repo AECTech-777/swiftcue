@@ -18,8 +18,6 @@ export interface CoachingSummary {
   slowAnswers: number;
   fillers: Array<{ word: string; count: number }>;
   vague: Array<{ word: string; count: number }>;
-  /** Answers on a story with a number, where the number was not said. */
-  missingNumbers: number;
   /** The longest answer, in seconds, when timed. */
   longestSeconds: number | null;
   /** Plain-language notes, most useful first. */
@@ -48,7 +46,6 @@ export function summarizeCoaching(answers: AnswerDelivery[]): CoachingSummary {
   };
   const fillers = count("filler");
   const vague = count("vague");
-  const missingNumbers = spoken.filter((a) => a.flags.some((f) => f.kind === "missing_number")).length;
   const longestSeconds = timed.length ? Math.round(Math.max(...timed.map((a) => a.speechMs as number)) / 1000) : null;
 
   const notes: string[] = [];
@@ -57,10 +54,9 @@ export function summarizeCoaching(answers: AnswerDelivery[]): CoachingSummary {
   } else {
     if (wordsPerMinute !== null) {
       if (wordsPerMinute > FAST) notes.push(`You spoke at about ${wordsPerMinute} words a minute. Aim for 130 to 160: pause after each result.`);
-      else if (wordsPerMinute < SLOW) notes.push(`You spoke at about ${wordsPerMinute} words a minute, with long pauses. Lead with the sentence on your cue card.`);
+      else if (wordsPerMinute < SLOW) notes.push(`You spoke at about ${wordsPerMinute} words a minute, with long pauses. Start with the first line of the suggested answer.`);
       else notes.push(`Your pace was about ${wordsPerMinute} words a minute, a comfortable speed.`);
     }
-    if (missingNumbers) notes.push(`${missingNumbers} ${missingNumbers === 1 ? "answer" : "answers"} left out the number from the story. Say the result as a number.`);
     if (fillers.length) {
       const top = fillers.slice(0, 3).map((f) => `“${f.word}” (${f.count})`).join(", ");
       notes.push(`Fillers: ${top}. A short pause works better.`);
@@ -69,5 +65,5 @@ export function summarizeCoaching(answers: AnswerDelivery[]): CoachingSummary {
     if (longestSeconds !== null && longestSeconds > 150) notes.push(`Your longest answer ran ${Math.round(longestSeconds / 60)} minutes. Keep answers under two minutes and offer to go deeper.`);
   }
 
-  return { answers: spoken.length, words, wordsPerMinute, fastAnswers, slowAnswers, fillers, vague, missingNumbers, longestSeconds, notes };
+  return { answers: spoken.length, words, wordsPerMinute, fastAnswers, slowAnswers, fillers, vague, longestSeconds, notes };
 }

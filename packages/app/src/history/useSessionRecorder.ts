@@ -1,24 +1,22 @@
 import type { AnswerDelivery, QuestionKind, Speaker } from "@swiftcue/engine";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isEmpty, newSession, type SessionRecord } from "./model";
+import { isEmpty, newSession, revisesQuestion, type SessionRecord } from "./model";
 
 /** After this long without activity, the next activity starts a new session. */
 const IDLE_SPLIT_MS = 30 * 60_000;
 const SAVE_DELAY_MS = 500;
 
 /**
- * Records the live session as it happens: transcript, questions with the cue and AI answer,
+ * Records the live session as it happens: transcript, questions with the AI answer,
  * screen solutions, and how each of your answers was delivered.
  * Saved as you go (so a crash loses at most half a second); a session ends with Clear,
  * after 30 idle minutes, or when SwiftCue closes.
  */
-export function useSessionRecorder(mode: "cloud" | "local", onSave: (session: SessionRecord) => void) {
+export function useSessionRecorder(onSave: (session: SessionRecord) => void) {
   const current = useRef<SessionRecord | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveRef = useRef(onSave);
   saveRef.current = onSave;
-  const modeRef = useRef(mode);
-  modeRef.current = mode;
   const [deliveries, setDeliveries] = useState<AnswerDelivery[]>([]);
 
   const flush = useCallback(() => {
@@ -36,7 +34,7 @@ export function useSessionRecorder(mode: "cloud" | "local", onSave: (session: Se
       current.current = null;
       setDeliveries([]);
     }
-    current.current ??= newSession(modeRef.current, now);
+    current.current ??= newSession(now);
     current.current.endedAt = now;
     if (!timer.current) timer.current = setTimeout(flush, SAVE_DELAY_MS);
     return current.current;
@@ -66,12 +64,12 @@ export function useSessionRecorder(mode: "cloud" | "local", onSave: (session: Se
       [touch],
     ),
     question: useCallback(
-      (question: string, kind: QuestionKind, story: string | null, claim: string | null) => {
+      (question: string, kind: QuestionKind) => {
         const session = touch();
         const last = session.questions.at(-1);
-        // The same question settling again (a follow-up edit) updates it instead of adding one.
-        if (last && last.question === question) Object.assign(last, { kind, story, claim });
-        else session.questions.push({ at: Date.now(), question, kind, story, claim, answer: "", answerModel: "" });
+        // The same question settling again, or a fuller version of it, updates it instead of adding one.
+        if (last && revisesQuestion(last, question, Date.now())) Object.assign(last, { question, kind });
+        else session.questions.push({ at: Date.now(), question, kind, answer: "", answerModel: "" });
       },
       [touch],
     ),
@@ -80,7 +78,7 @@ export function useSessionRecorder(mode: "cloud" | "local", onSave: (session: Se
         const session = touch();
         const target = [...session.questions].reverse().find((q) => q.question === question) ?? session.questions.at(-1);
         if (target) Object.assign(target, { answer: text, answerModel: model });
-        else session.questions.push({ at: Date.now(), question, kind: "general", story: null, claim: null, answer: text, answerModel: model });
+        else session.questions.push({ at: Date.now(), question, kind: "general", answer: text, answerModel: model });
       },
       [touch],
     ),

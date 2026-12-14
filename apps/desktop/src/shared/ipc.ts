@@ -42,7 +42,7 @@ export const IPC = {
   overlayState: "overlay:state",
 } as const;
 
-export const STORE_KEYS = ["stories", "routine", "settings", "documents", "sessions", "account"] as const;
+export const STORE_KEYS = ["settings", "documents", "sessions", "account"] as const;
 export type DesktopStoreKey = (typeof STORE_KEYS)[number];
 
 export function isStoreKey(value: unknown): value is DesktopStoreKey {

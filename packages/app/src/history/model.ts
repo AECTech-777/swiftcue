@@ -6,15 +6,11 @@ export interface SessionRecord {
   startedAt: number;
   /** Last activity; the session's end once it is closed. */
   endedAt: number;
-  mode: "cloud" | "local";
   lines: Array<{ speaker: Speaker; text: string; at: number }>;
   questions: Array<{
     at: number;
     question: string;
     kind: QuestionKind;
-    /** The confirmed story the cue used; null when none matched. */
-    story: string | null;
-    claim: string | null;
     answer: string;
     answerModel: string;
   }>;
@@ -28,8 +24,26 @@ export interface SessionRecord {
 export const MAX_SESSIONS = 100;
 const MAX_LINES = 1000;
 
-export function newSession(mode: "cloud" | "local", now = Date.now()): SessionRecord {
-  return { id: crypto.randomUUID(), startedAt: now, endedAt: now, mode, lines: [], questions: [], solves: [], deliveries: [], report: null };
+export function newSession(now = Date.now()): SessionRecord {
+  return { id: crypto.randomUUID(), startedAt: now, endedAt: now, lines: [], questions: [], solves: [], deliveries: [], report: null };
+}
+
+/** A question settling again within this long may be a revision of the last one. */
+export const REVISION_MS = 20_000;
+
+/**
+ * Whether a newly settled question revises the last one instead of being a new question.
+ * Speech-to-text can settle the start of a long question ("...the product manager of a...")
+ * and then the whole of it a moment later; both open with the same words.
+ */
+export function revisesQuestion(last: { question: string; at: number }, question: string, now: number): boolean {
+  if (last.question === question) return true;
+  if (now - last.at > REVISION_MS) return false;
+  const words = (text: string) => text.toLowerCase().replace(/[^a-z0-9' ]+/g, " ").split(/\s+/).filter(Boolean);
+  const before = words(last.question);
+  const after = words(question);
+  const shared = Math.min(5, before.length, after.length);
+  return shared >= 4 && before.slice(0, shared).join(" ") === after.slice(0, shared).join(" ");
 }
 
 export function isEmpty(session: SessionRecord): boolean {
@@ -61,7 +75,6 @@ export function coachingText(summary: CoachingSummary): string {
     summary.wordsPerMinute !== null ? `Average pace: ${summary.wordsPerMinute} words per minute (${summary.fastAnswers} too fast, ${summary.slowAnswers} very slow).` : "",
     summary.fillers.length ? `Fillers: ${summary.fillers.map((f) => `${f.word} ×${f.count}`).join(", ")}.` : "No fillers detected.",
     summary.vague.length ? `Vague words: ${summary.vague.map((v) => v.word).join(", ")}.` : "",
-    summary.missingNumbers ? `Answers that left out the story's number: ${summary.missingNumbers}.` : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -74,7 +87,7 @@ export function sessionMarkdown(session: SessionRecord): string {
   const out: string[] = [
     `# ${sessionTitle(session)}`,
     "",
-    `${when.toLocaleDateString(undefined, { dateStyle: "long" })}, ${when.toLocaleTimeString(undefined, { timeStyle: "short" })} · ${durationText(session)} · ${session.mode === "cloud" ? "Cloud" : "Local"} mode`,
+    `${when.toLocaleDateString(undefined, { dateStyle: "long" })}, ${when.toLocaleTimeString(undefined, { timeStyle: "short" })} · ${durationText(session)}`,
     "",
     "## Delivery",
     "",
@@ -84,7 +97,7 @@ export function sessionMarkdown(session: SessionRecord): string {
   if (session.questions.length) {
     out.push("", "## Questions", "");
     session.questions.forEach((q, i) => {
-      out.push(`${i + 1}. **${q.question}** (${q.kind}; ${q.story ? `story: ${q.story}` : "no story on file"})`);
+      out.push(`${i + 1}. **${q.question}** (${q.kind})`);
       if (q.answer) out.push("", indent(q.answer.trim()), "");
     });
   }
@@ -119,7 +132,6 @@ export function readSessions(raw: unknown): SessionRecord[] {
       id: v.id,
       startedAt: v.startedAt,
       endedAt: v.endedAt,
-      mode: v.mode === "local" ? "local" : "cloud",
       lines: Array.isArray(v.lines)
         ? v.lines.filter((l) => l && (l.speaker === "interviewer" || l.speaker === "candidate") && typeof l.text === "string" && typeof l.at === "number").slice(-MAX_LINES)
         : [],
@@ -130,8 +142,6 @@ export function readSessions(raw: unknown): SessionRecord[] {
               at: typeof q.at === "number" ? q.at : v.startedAt!,
               question: q.question,
               kind: (["behavioral", "coding", "system_design", "general"] as const).includes(q.kind) ? q.kind : "general",
-              story: typeof q.story === "string" ? q.story : null,
-              claim: typeof q.claim === "string" ? q.claim : null,
               answer: typeof q.answer === "string" ? q.answer : "",
               answerModel: typeof q.answerModel === "string" ? q.answerModel : "",
             }))

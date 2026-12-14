@@ -15,11 +15,22 @@ if (host !== "127.0.0.1" && host !== "localhost" && !config.clientKey && !config
 const app = createApp(config);
 const server = serve({ fetch: app.fetch, hostname: host, port }, (info) => {
   console.log(`SwiftCue server ${SERVER_VERSION} on http://${host}:${info.port}`);
-  console.log(config.deepgramApiKey ? "Cloud transcription: ready" : "Cloud transcription: off (set DEEPGRAM_API_KEY)");
-  console.log(config.anthropicApiKey ? "Cloud AI answers: ready" : "Cloud AI answers: off (set ANTHROPIC_API_KEY)");
+  console.log(
+    config.openaiApiKey
+      ? `AI answers: ready (OpenAI ${config.openaiModel}, effort ${config.openaiEffort ?? "off"}; solves and reports ${config.openaiDeepEffort ?? "off"})`
+      : "AI answers: off (set OPENAI_API_KEY)",
+  );
+  console.log("Speech-to-text: on each user's device (Whisper); no audio reaches this server");
   console.log(config.accountsDb ? `Accounts: on (${config.accountsDb})` : "Accounts: off (set ACCOUNTS_DB to require sign-in and plans)");
   console.log(config.billing ? "Payments: Stripe" : "Payments: off (set the STRIPE_* variables, with accounts on)");
   console.log(config.crashDir ? `Crash reports: saved to ${config.crashDir}` : "Crash reports: off");
+  const ledger = app.services.ledger;
+  console.log(`OpenAI spending limit: $${ledger.limitUsd()} a month, $${ledger.monthSpend().toFixed(2)} spent so far (${config.usageDb})`);
+  console.log(
+    config.adminToken
+      ? `Status page: http://${host === "0.0.0.0" ? "<this server's address>" : host}:${info.port}/admin (sign in with ADMIN_TOKEN)`
+      : "Status page: off (set ADMIN_TOKEN to turn on /admin)",
+  );
 });
 
 // Hosts stop a container with SIGTERM (Ctrl+C sends SIGINT). Stop taking requests, let answers
@@ -33,6 +44,7 @@ function shutdown(signal: string) {
   console.log(`${signal}: shutting down`);
   const finish = () => {
     app.services.accounts?.close();
+    app.services.ledger.close();
     process.exit(0);
   };
   server.close(finish);

@@ -17,7 +17,8 @@ kill_timeout = "10s"
   PUBLIC_URL = "https://swiftcue-server.fly.dev"
   ALLOWED_ORIGINS = "app://swiftcue"   # Add the web app's origin when you host it, comma-separated.
   # Secrets are set with `fly secrets set`, never here:
-  #   ANTHROPIC_API_KEY, DEEPGRAM_API_KEY
+  #   OPENAI_API_KEY (and optionally OPENAI_MODEL here or as a secret)
+  #   ADMIN_TOKEN (turns on the status page at /admin)
   #   STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_PRO, STRIPE_PRICE_CREDITS
 
 # Accounts (SQLite) and crash reports. One volume, one machine: see the README before scaling.

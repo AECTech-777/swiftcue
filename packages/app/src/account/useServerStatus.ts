@@ -14,7 +14,7 @@ const OFFLINE_RETRY_MS = [5_000, 10_000, 20_000, 30_000];
 
 /**
  * Watches the SwiftCue server: whether it answers, and what it has turned on.
- * Checks when cloud mode starts, every 30 seconds, when the window gets focus and when the network
+ * Checks when the app starts, every 30 seconds, when the window gets focus and when the network
  * comes back. While the server can't be reached it retries sooner (5, 10, 20, then every 30 seconds).
  */
 export function useServerStatus(serverUrl: string, enabled: boolean) {

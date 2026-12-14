@@ -18,10 +18,5 @@ A2  FILLERS AND VAGUE WORDS (relaxed pace, take about 10 seconds)
 A3  TOO FAST (read A1 as fast as you can, in under 10 seconds)
     Expect: the pace is flagged as fast.
 
-A4  MISSING NUMBER (answer the search question without the number)
-    "Search was slow, so I put a Redis cache in front of Postgres, keyed by the
-    normalized query, and it got much faster."
-    Expect: a note that the answer left out the story's number (900 ms to 120 ms).
-
-A5  VERY SLOW (read A1 with a 2-second pause between every few words)
+A4  VERY SLOW (read A1 with a 2-second pause between every few words)
     Expect: the pace is flagged as slow.

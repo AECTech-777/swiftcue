@@ -4,12 +4,10 @@
  * the app shows.
  */
 
-import { CLOUD_MODELS } from "./answer";
-
 export type PlanId = "free" | "pro";
 
-/** What a request uses up. Transcription is metered in seconds. */
-export type UsageKind = "answer" | "solve" | "sttSeconds";
+/** What a request uses up. Speech-to-text runs on the device and is not metered. */
+export type UsageKind = "answer" | "solve";
 
 export type Allowance = Record<UsageKind, number>;
 
@@ -20,39 +18,21 @@ export interface PlanInfo {
   price: string;
   /** Included every calendar month (UTC). */
   monthly: Allowance;
-  /** Claude models this plan can use. The first is used when another one is asked for. */
-  models: string[];
 }
 
 /**
- * Sized so a user who uses the whole allowance still costs less than the price
- * (at Claude Opus 5.5 and Deepgram list prices, December 2026). Credits cover heavier use.
+ * Monthly allowances. The server runs one OpenAI model for everyone (OPENAI_MODEL); check the
+ * allowances against that model's price before charging for Pro. Credits cover heavier use.
  */
 export const PLANS: Record<PlanId, PlanInfo> = {
-  free: { id: "free", label: "Free", price: "$0", monthly: { answer: 25, solve: 5, sttSeconds: 30 * 60 }, models: ["claude-haiku-5-5"] },
-  pro: {
-    id: "pro",
-    label: "Pro",
-    price: "$19 a month",
-    monthly: { answer: 500, solve: 50, sttSeconds: 6 * 3600 },
-    models: CLOUD_MODELS.map((model) => model.id),
-  },
+  free: { id: "free", label: "Free", price: "$0", monthly: { answer: 25, solve: 5 } },
+  pro: { id: "pro", label: "Pro", price: "$19 a month", monthly: { answer: 500, solve: 50 } },
 };
-
-/**
- * The Claude model a request runs on: the one asked for when the plan includes it, otherwise the
- * plan's own model. Null plan: a server without accounts, where any model goes.
- */
-export function modelForPlan(plan: PlanId | null, requested: string): string {
-  if (plan === null) return requested;
-  const models = PLANS[plan].models;
-  return models.includes(requested) ? requested : models[0]!;
-}
 
 /** Credits cover use beyond the monthly allowance. */
 export const CREDIT_PACK = { credits: 300, price: "$10" };
-/** Credits per unit once the allowance is used up: one answer, one solve, one minute of transcription. */
-export const CREDIT_COST: Record<UsageKind, number> = { answer: 1, solve: 5, sttSeconds: 1 / 60 };
+/** Credits per unit once the allowance is used up: one answer, one solve. */
+export const CREDIT_COST: Record<UsageKind, number> = { answer: 1, solve: 5 };
 
 export interface AccountInfo {
   email: string;
@@ -78,11 +58,6 @@ export type CheckoutProduct = "pro" | "credits";
 
 export interface UrlResponse {
   url: string;
-}
-
-/** POST /v1/stt/usage: the app reports streamed seconds while listening. */
-export interface SttUsageResponse {
-  remainingSeconds: number;
 }
 
 /** POST /v1/errors: a JavaScript error, when the user allows crash reports. */

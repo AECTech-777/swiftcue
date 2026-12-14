@@ -5,24 +5,14 @@ export const API_VERSION = "v1";
 export interface HealthResponse {
   ok: true;
   version: string;
-  /** True when the server can issue cloud speech-to-text tokens. */
-  stt: boolean;
-  /** True when the server can generate cloud AI answers. */
+  /** True when the server can generate AI answers (it has an OpenAI key). */
   ai: boolean;
+  /** The OpenAI model the server answers with. */
+  model: string;
   /** True when cloud features need a signed-in account (and are metered per plan). */
   accounts: boolean;
   /** True when the server can take payments. */
   billing: boolean;
-}
-
-/** POST /v1/stt/token */
-export interface SttTokenResponse {
-  /** Short-lived JWT. Only needs to be valid when the WebSocket opens. */
-  token: string;
-  /** Seconds until the token stops opening new connections. */
-  expiresIn: number;
-  /** Streaming endpoint, without query string. Clients add their own parameters. */
-  listenUrl: string;
 }
 
 export interface ApiError {
@@ -35,6 +25,8 @@ export interface ApiError {
     | "bad_request"
     /** The plan's monthly allowance and the credits are used up. */
     | "limit_reached"
+    /** The server reached its monthly OpenAI spending limit (set on its status page). */
+    | "spend_limit"
     | "email_taken"
     | "invalid_credentials";
 }

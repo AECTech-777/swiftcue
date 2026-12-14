@@ -63,7 +63,7 @@ jobs:
           data="$(mktemp -d)"
           sudo chown root:root "$data"
           sudo chmod 755 "$data"
-          docker run -d --name swiftcue -p 8787:8787 -v "$data:/data" -e ANTHROPIC_API_KEY=sk-ant-ci swiftcue-server:ci
+          docker run -d --name swiftcue -p 8787:8787 -v "$data:/data" -e OPENAI_API_KEY=sk-ci swiftcue-server:ci
 
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8787/health > health.json; then break; fi

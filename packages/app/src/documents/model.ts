@@ -8,7 +8,8 @@ export interface ContextDocument {
   text: string;
   /** Included in AI answers. */
   enabled: boolean;
-  source: "pdf" | "docx" | "text" | "paste";
+  /** Where the text came from. "image": read from a picture on this device (OCR). */
+  source: "pdf" | "docx" | "text" | "image" | "paste";
   addedAt: number;
 }
 
@@ -24,7 +25,7 @@ export function readDocuments(raw: unknown): ContextDocument[] {
     const v = item as Record<string, unknown>;
     if (!v || typeof v.id !== "string" || typeof v.text !== "string" || typeof v.title !== "string") return [];
     const kind = v.kind === "resume" || v.kind === "job" || v.kind === "notes" ? v.kind : "notes";
-    const source = v.source === "pdf" || v.source === "docx" || v.source === "text" ? v.source : "paste";
+    const source = v.source === "pdf" || v.source === "docx" || v.source === "text" || v.source === "image" ? v.source : "paste";
     return [
       {
         id: v.id,

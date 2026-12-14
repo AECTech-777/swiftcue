@@ -2,7 +2,7 @@
 # The SwiftCue server as a container. Build from the repository root:
 #   docker build -f apps/server/Dockerfile -t swiftcue-server .
 # Run (data persists in the volume; keys come from the environment):
-#   docker run -p 8787:8787 -v swiftcue-data:/data -e ANTHROPIC_API_KEY=... -e DEEPGRAM_API_KEY=... swiftcue-server
+#   docker run -p 8787:8787 -v swiftcue-data:/data -e OPENAI_API_KEY=... -e OPENAI_MODEL=... swiftcue-server
 
 # ---- Build: bundle the server and @swiftcue/shared into dist/server.mjs ----
 FROM node:26-slim AS build
@@ -27,6 +27,7 @@ ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8787 \
     ACCOUNTS_DB=/data/swiftcue.db \
+    USAGE_DB=/data/usage.db \
     CRASH_DIR=/data/crashes
 WORKDIR /app
 # package.json is read for the version /health reports.

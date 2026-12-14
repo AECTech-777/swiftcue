@@ -1,38 +1,22 @@
 import { serve } from "@hono/node-server";
-import {
-  acceleratorFromKey,
-  DEFAULT_SHORTCUTS,
-  isValidAccelerator,
-  readShortcuts,
-  SOLVE_RULES,
-  type SolveRequest,
-} from "@swiftcue/shared";
+import { acceleratorFromKey, DEFAULT_SHORTCUTS, isValidAccelerator, readShortcuts, SOLVE_LIMITS, SOLVE_RULES, type SolveRequest } from "@swiftcue/shared";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
 import { configFromEnv, createApp } from "../../../apps/server/src/app.ts";
-import { startMockAnthropic } from "../../../apps/server/tests/mockAnthropic.ts";
-import { CloudAnswers, OllamaAnswers, type AnswerHandlers, type AnswerProvider } from "../src/answer/providers.ts";
+import { startMockOpenAI } from "../../../apps/server/tests/mockOpenAI.ts";
+import { ServerAnswers, type AnswerHandlers, type AnswerProvider } from "../src/answer/providers.ts";
 import { readSettings } from "../src/settings/model.ts";
-import { SolveController, type SolveState } from "../src/solve/controller.ts";
+import { SolveController, tidyScreenText, type SolveState } from "../src/solve/controller.ts";
 import type { PreparedImage } from "../src/solve/image.ts";
-import { startMockOllama } from "./mockOllama.ts";
 
-const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
-const image: PreparedImage = { mediaType: "image/png", data: PNG, width: 1, height: 1, url: `data:image/png;base64,${PNG}` };
-const solveRequest = (overrides: Partial<SolveRequest> = {}): SolveRequest => ({
-  model: "claude-opus-5-5",
-  image: { mediaType: "image/png", data: PNG },
-  language: null,
-  note: "",
-  ...overrides,
-});
+const SCREEN = "1. Two Sum\nGiven an array of integers nums and an integer target,\nreturn indices of the two numbers that add up to target.";
+const image: PreparedImage = { canvas: {} as HTMLCanvasElement, width: 1, height: 1, url: "data:image/jpeg;base64,AAAA" };
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 // ---------- Controller ----------
 
 class FakeSolver implements AnswerProvider {
-  readonly kind = "cloud";
   calls: Array<{ request: SolveRequest; handlers: AnswerHandlers; signal: AbortSignal; finish: () => void; fail: (e: Error) => void }> = [];
   stream(): Promise<void> {
     return Promise.reject(new Error("not used"));
@@ -45,27 +29,36 @@ class FakeSolver implements AnswerProvider {
   }
 }
 
-function solver(provider: AnswerProvider | null = new FakeSolver()) {
+function solver(provider: AnswerProvider | null = new FakeSolver(), read: (image: PreparedImage) => Promise<string> = async () => SCREEN) {
   const states: SolveState[] = [];
   let clock = 0;
+  const reads: PreparedImage[] = [];
   const c = new SolveController(
     () => provider,
-    (img, note) => ({ model: "m", image: { mediaType: img.mediaType, data: img.data }, language: "Python", note }),
+    (img) => {
+      reads.push(img);
+      return read(img);
+    },
+    (text, note) => ({ text, language: "Python", note }),
     (state) => states.push(state),
     () => clock,
   );
-  return { c, states, provider: provider as unknown as FakeSolver, tick: (ms: number) => (clock += ms) };
+  return { c, states, reads, provider: provider as unknown as FakeSolver, tick: (ms: number) => (clock += ms) };
 }
 
-test("a solve goes capturing -> waiting -> thinking -> streaming -> done, with time to first words", async () => {
-  const { c, provider, tick } = solver();
+test("a solve goes capturing -> reading -> waiting -> thinking -> streaming -> done; only the text read is sent", async () => {
+  const { c, provider, tick, reads } = solver();
   c.capturing();
   assert.equal(c.snapshot().status, "capturing");
   assert.equal(c.snapshot().run, 1);
   void c.solve(image, "only part 2");
+  assert.equal(c.snapshot().status, "reading", "the text is read on the device first");
+  assert.equal(reads[0], image);
+  await flush();
   assert.equal(c.snapshot().status, "waiting");
   assert.equal(c.snapshot().run, 1, "the capture and its solve are one run");
-  assert.equal(provider.calls[0]!.request.note, "only part 2");
+  assert.equal(c.snapshot().screenText, SCREEN, "the user can see exactly what was sent");
+  assert.deepEqual(provider.calls[0]!.request, { text: SCREEN, language: "Python", note: "only part 2" });
   provider.calls[0]!.handlers.onThinking?.();
   assert.equal(c.snapshot().status, "thinking");
   tick(4200);
@@ -73,30 +66,61 @@ test("a solve goes capturing -> waiting -> thinking -> streaming -> done, with t
   provider.calls[0]!.handlers.onDelta("Two sum.");
   assert.equal(c.snapshot().status, "streaming");
   assert.equal(c.snapshot().ttftMs, 4200);
-  provider.calls[0]!.handlers.onDone({ stopReason: "end_turn", model: "claude-opus-5-5" });
+  provider.calls[0]!.handlers.onDone({ stopReason: "end_turn", model: "gpt-test" });
   provider.calls[0]!.finish();
   await flush();
   assert.equal(c.snapshot().status, "done");
   assert.equal(c.snapshot().text, "## Problem\nTwo sum.");
+  assert.equal(c.snapshot().model, "gpt-test");
   assert.deepEqual(c.snapshot().image, { url: image.url, width: 1, height: 1 });
 });
 
 test("a new capture cancels the solve in progress, and its late words never leak in", async () => {
   const { c, provider } = solver();
   void c.solve(image);
+  await flush();
   provider.calls[0]!.handlers.onDelta("old ");
   c.capturing();
   assert.equal(provider.calls[0]!.signal.aborted, true);
   void c.solve(image);
+  await flush();
   provider.calls[0]!.handlers.onDelta("stale");
   provider.calls[1]!.handlers.onDelta("new");
   assert.equal(c.snapshot().text, "new");
   assert.equal(c.snapshot().run, 2);
 });
 
+test("a capture with no readable text, or a reader that fails, never reaches the server", async () => {
+  const blank = solver(new FakeSolver(), async () => " \n | \n ");
+  await blank.c.solve(image);
+  assert.equal(blank.c.snapshot().status, "error");
+  assert.match(blank.c.snapshot().error, /No text could be read/);
+  assert.equal(blank.provider.calls.length, 0);
+
+  const broken = solver(new FakeSolver(), async () => Promise.reject(new Error("The text could not be read from the image.")));
+  await broken.c.solve(image);
+  assert.match(broken.c.snapshot().error, /could not be read/);
+  assert.equal(broken.provider.calls.length, 0);
+
+  // Cancelled while reading: the late text is not sent.
+  let release: (text: string) => void = () => undefined;
+  const slow = solver(new FakeSolver(), () => new Promise((resolve) => (release = resolve)));
+  const pending = slow.c.solve(image);
+  slow.c.stop();
+  release(SCREEN);
+  await pending;
+  assert.equal(slow.provider.calls.length, 0);
+});
+
+test("screen text is tidied and kept within the server's limit", () => {
+  assert.equal(tidyScreenText("def f():   \r\n    return 1\r\n\r\n\r\n\r\nprint(f())  "), "def f():\n    return 1\n\nprint(f())");
+  assert.equal(tidyScreenText("x".repeat(SOLVE_LIMITS.textChars + 50)).length, SOLVE_LIMITS.textChars);
+});
+
 test("stop keeps what arrived; errors and AI off are reported", async () => {
   const { c, provider } = solver();
   void c.solve(image);
+  await flush();
   provider.calls[0]!.handlers.onDelta("partial");
   c.stop();
   assert.equal(provider.calls[0]!.signal.aborted, true);
@@ -105,14 +129,16 @@ test("stop keeps what arrived; errors and AI off are reported", async () => {
 
   const failing = solver();
   void failing.c.solve(image);
-  failing.provider.calls[0]!.fail(new Error("Ollama: model can't read images"));
+  await flush();
+  failing.provider.calls[0]!.fail(new Error("OpenAI is rate limited right now"));
   await flush();
   assert.equal(failing.c.snapshot().status, "error");
-  assert.match(failing.c.snapshot().error, /can't read images/);
+  assert.match(failing.c.snapshot().error, /rate limited/);
 
   const off = solver(null);
   await off.c.solve(image);
   assert.match(off.c.snapshot().error, /AI is off/);
+  assert.equal(off.reads.length, 0, "nothing is read when it can't be sent");
 
   const capture = solver();
   capture.c.capturing();
@@ -121,12 +147,12 @@ test("stop keeps what arrived; errors and AI off are reported", async () => {
   assert.equal(capture.c.snapshot().error, "No screen is available to capture.");
 });
 
-// ---------- Providers ----------
+// ---------- Provider ----------
 
-test("cloud solve: app -> SwiftCue server -> Claude with the screenshot, reporting the thinking phase", async () => {
-  const anthropic = await startMockAnthropic({ thinkingMs: 30 });
+test("solve: app -> SwiftCue server -> OpenAI with the screen text, reporting the thinking phase", async () => {
+  const openai = await startMockOpenAI({ thinkingMs: 30 });
   const server = serve({
-    fetch: createApp({ ...configFromEnv({}), log: null, anthropicApiKey: anthropic.apiKey, anthropicBaseUrl: anthropic.url }).fetch,
+    fetch: createApp({ ...configFromEnv({}), log: null, crashDir: null, openaiApiKey: openai.apiKey, openaiBaseUrl: openai.baseUrl }).fetch,
     hostname: "127.0.0.1",
     port: 0,
   });
@@ -135,53 +161,23 @@ test("cloud solve: app -> SwiftCue server -> Claude with the screenshot, reporti
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const events: string[] = [];
     let text = "";
-    await new CloudAnswers(url).solve(
-      solveRequest(),
+    await new ServerAnswers(url).solve(
+      { text: SCREEN, language: "Go", note: "part 2" },
       { onThinking: () => events.push("thinking"), onDelta: (d) => ((text += d), events.at(-1) !== "delta" && events.push("delta")), onDone: () => events.push("done") },
       new AbortController().signal,
     );
     assert.deepEqual(events, ["thinking", "delta", "done"]);
     assert.match(text, /## Code\n```python/);
-    const content = (anthropic.requests[0]!.body.messages as Array<{ content: Array<{ type: string }> }>)[0]!.content;
-    assert.deepEqual(content.map((block) => block.type), ["image", "text"]);
+    const body = openai.requests[0]!.body;
+    assert.equal(body.instructions, SOLVE_RULES);
+    assert.match(String(body.input), /<screen_text>\n1\. Two Sum[\s\S]*Write the code in Go\.[\s\S]*part 2/);
     await assert.rejects(
-      new CloudAnswers(url).solve(solveRequest({ image: { mediaType: "image/png", data: "%%%" } }), { onDelta: () => undefined, onDone: () => undefined }, new AbortController().signal),
-      /not valid base64/,
+      new ServerAnswers(url).solve({ text: "", language: null, note: "" }, { onDelta: () => undefined, onDone: () => undefined }, new AbortController().signal),
+      /No text was read/,
     );
   } finally {
     server.close();
-    await anthropic.close();
-  }
-});
-
-test("local solve: Ollama gets the screenshot as an image, and a model without vision is refused clearly", async () => {
-  const ollama = await startMockOllama({
-    models: ["llama3.2:3b", "qwen2.5vl:7b"],
-    capabilities: { "qwen2.5vl:7b": ["completion", "vision"] },
-    answer: () => "## Problem\nTwo sum.",
-  });
-  try {
-    let text = "";
-    await new OllamaAnswers(ollama.url, "llama3.2:3b", undefined, "qwen2.5vl:7b").solve(
-      solveRequest({ language: "Go", note: "part 2" }),
-      { onDelta: (d) => (text += d), onDone: () => undefined },
-      new AbortController().signal,
-    );
-    assert.equal(text, "## Problem\nTwo sum.");
-    const chat = ollama.chats[0]!;
-    assert.equal(chat.model, "qwen2.5vl:7b", "uses the vision model");
-    const messages = chat.messages as Array<{ role: string; content: string; images?: string[] }>;
-    assert.equal(messages[0]!.content, SOLVE_RULES);
-    assert.deepEqual(messages[1]!.images, [PNG]);
-    assert.match(messages[1]!.content, /Write the code in Go\.[\s\S]*part 2/);
-
-    await assert.rejects(
-      new OllamaAnswers(ollama.url, "llama3.2:3b").solve(solveRequest(), { onDelta: () => undefined, onDone: () => undefined }, new AbortController().signal),
-      /llama3\.2:3b can't read images\. Pull a vision model/,
-    );
-    assert.equal(ollama.chats.length, 1, "a text-only model is never sent the image");
-  } finally {
-    await ollama.close();
+    await openai.close();
   }
 });
 
@@ -221,11 +217,12 @@ test("settings: overlay and solver options are validated", () => {
   assert.equal(defaults.overlayOpacity, 0.95);
   assert.equal(defaults.codeLanguage, "auto");
   assert.deepEqual(defaults.shortcuts, DEFAULT_SHORTCUTS);
-  const s = readSettings({ hideFromCapture: false, overlayOpacity: 0.1, codeLanguage: "COBOL", ollamaVisionModel: "qwen2.5vl" });
+  const s = readSettings({ hideFromCapture: false, overlayOpacity: 0.1, codeLanguage: "COBOL", ollamaVisionModel: "qwen2.5vl", mode: "local" });
   assert.equal(s.hideFromCapture, false);
   assert.equal(s.overlayOpacity, 0.35, "never fully invisible");
   assert.equal(s.codeLanguage, "auto");
-  assert.equal(s.ollamaVisionModel, "qwen2.5vl");
+  assert.equal("ollamaVisionModel" in s, false, "settings from older versions are dropped");
+  assert.equal("mode" in s, false);
   assert.equal(readSettings({ codeLanguage: "C++" }).codeLanguage, "C++");
   assert.equal(readSettings({ overlayOpacity: 3 }).overlayOpacity, 1);
 });

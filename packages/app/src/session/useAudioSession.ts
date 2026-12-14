@@ -3,7 +3,6 @@ import { AudioCapture, CaptureError } from "../audio/capture";
 import type { Channel } from "../audio/channel";
 import { usePlatform } from "../platform";
 import type { AppSettings } from "../settings/model";
-import { DeepgramTranscriber } from "../transcribe/deepgram";
 import type { Transcriber, TranscriberStatus, TranscriptEvent } from "../transcribe/types";
 import { WhisperTranscriber } from "../transcribe/whisper";
 
@@ -30,7 +29,7 @@ const IDLE: AudioSessionState = {
   startedAt: null,
 };
 
-/** Listening lifecycle: capture audio, stream it to the chosen transcriber, report transcripts. */
+/** Listening lifecycle: capture audio, transcribe it on this device with Whisper, report transcripts. */
 export function useAudioSession(settings: AppSettings, onTranscript: (event: TranscriptEvent) => void) {
   const platform = usePlatform();
   const [state, setState] = useState<AudioSessionState>(IDLE);
@@ -92,8 +91,8 @@ export function useAudioSession(settings: AppSettings, onTranscript: (event: Tra
       }
     };
 
-    const engine: Transcriber =
-      settings.mode === "cloud" ? new DeepgramTranscriber({ serverUrl: settings.serverUrl }) : new WhisperTranscriber(settings.localModel);
+    // Speech-to-text always runs on this device: Whisper. Audio never leaves it.
+    const engine: Transcriber = new WhisperTranscriber(settings.localModel);
     const audio = new AudioCapture();
     const system = settings.interviewerSource === "system";
     try {

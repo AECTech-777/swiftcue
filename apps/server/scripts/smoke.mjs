@@ -25,9 +25,10 @@ const child = spawn(process.execPath, ["--enable-source-maps", "dist/server.mjs"
     PORT: String(port),
     ACCOUNTS_DB: path.join(work, "data", "swiftcue.db"),
     CRASH_DIR: path.join(work, "data", "crashes"),
+    USAGE_DB: path.join(work, "data", "usage.db"),
+    ADMIN_TOKEN: "smoke-admin-token-0123456789abcdef",
     // Fake keys: the clients are built (so their bundled code loads) but never called.
-    ANTHROPIC_API_KEY: "sk-ant-smoke",
-    DEEPGRAM_API_KEY: "dg-smoke",
+    OPENAI_API_KEY: "sk-smoke",
     STRIPE_SECRET_KEY: "sk_test_smoke",
     STRIPE_WEBHOOK_SECRET: "whsec_smoke",
     STRIPE_PRICE_PRO: "price_pro",
@@ -60,7 +61,8 @@ try {
   }
   check("the bundle starts and answers /health", health?.ok === true, log.trim().split("\n")[0] ?? "");
   check("health reports the package version", health?.version === pkg.version, String(health?.version));
-  check("accounts, AI, transcription and payments are on", health?.accounts && health?.ai && health?.stt && health?.billing, JSON.stringify(health));
+  check("accounts, AI and payments are on", health?.accounts && health?.ai && health?.billing, JSON.stringify(health));
+  check("health names the OpenAI model", typeof health?.model === "string" && health.model.length > 0, String(health?.model));
 
   const signup = await post("/v1/auth/signup", { email: "smoke@example.com", password: "smoke test password" });
   const auth = await signup.json();
@@ -70,6 +72,21 @@ try {
   const account = await fetch(`${url}/v1/account`, { headers: { Authorization: `Bearer ${auth.token}` } }).then((r) => r.json());
   check("a new account is on the Free plan", account.plan === "free", account.plan);
   check("the database is on disk", fs.existsSync(path.join(work, "data", "swiftcue.db")));
+
+  const gate = await fetch(`${url}/admin`);
+  check("the status page asks for its token", gate.status === 401, String(gate.status));
+  const signIn = await fetch(`${url}/admin/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token: "smoke-admin-token-0123456789abcdef" }),
+    redirect: "manual",
+  });
+  const cookie = (signIn.headers.get("set-cookie") ?? "").split(";")[0];
+  check("the status page signs in", cookie.startsWith("swiftcue_admin="), `${signIn.status}`);
+  const page = await fetch(`${url}/admin`, { headers: { Cookie: cookie } });
+  const html = await page.text();
+  check("the status page shows the $10 spending limit", page.status === 200 && html.includes("$10.00"), String(page.status));
+  check("the usage ledger is on disk", fs.existsSync(path.join(work, "data", "usage.db")));
 } catch (error) {
   check("smoke test ran", false, String(error));
 }

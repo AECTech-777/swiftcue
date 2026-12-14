@@ -6,7 +6,7 @@ import { AlertIcon, CheckIcon, DownloadIcon, ResetIcon, ShieldIcon, UserIcon } f
 import { Segmented, Switch } from "../ui/Switch";
 import type { AppSettings } from "./model";
 
-/** Sign-in, plan, usage and payments for the SwiftCue server (cloud mode). */
+/** Sign-in, plan, usage and payments for the SwiftCue server . */
 export function AccountSettings({ account }: { account: Account }) {
   const [mode, setMode] = useState<"signIn" | "signUp">("signIn");
   const [email, setEmail] = useState("");
@@ -76,8 +76,8 @@ export function AccountSettings({ account }: { account: Account }) {
         <form className="card-body account-form" onSubmit={submit} data-testid="account-form">
           <p className="muted" style={{ margin: 0 }}>
             {mode === "signIn"
-              ? "This server needs a SwiftCue account for cloud transcription and AI."
-              : `Free includes ${PLANS.free.monthly.answer} AI answers, ${PLANS.free.monthly.solve} screen solves and ${PLANS.free.monthly.sttSeconds / 60} minutes of cloud transcription a month.`}
+              ? "This server needs a SwiftCue account for AI answers and screen solves."
+              : `Free includes ${PLANS.free.monthly.answer} AI answers, ${PLANS.free.monthly.solve} screen solves a month. Speech-to-text runs on your device and is free.`}
           </p>
           <label className="field">
             <span>Email</span>
@@ -146,9 +146,8 @@ export function AccountSettings({ account }: { account: Account }) {
       <div className="usage" data-testid="account-usage">
         <Usage label="AI answers" used={info.used.answer} allowance={info.allowance.answer} />
         <Usage label="Screen solves" used={info.used.solve} allowance={info.allowance.solve} />
-        <Usage label="Cloud transcription" used={Math.round(info.used.sttSeconds / 60)} allowance={info.allowance.sttSeconds / 60} unit="min" />
         <p className="faint">
-          Usage for {new Date(`${info.period}-01T00:00:00Z`).toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: "UTC" })}. Credits cover use beyond the plan: 1 per answer, 5 per solve, 1 per minute.
+          Usage for {new Date(`${info.period}-01T00:00:00Z`).toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: "UTC" })}. Credits cover use beyond the plan: 1 per answer, 5 per solve.
         </p>
       </div>
       {info.billing ? (
@@ -158,7 +157,7 @@ export function AccountSettings({ account }: { account: Account }) {
             <span>
               {info.plan === "pro"
                 ? "Change your card, see invoices, or cancel on Stripe's secure page."
-                : `Pro: ${PLANS.pro.monthly.answer.toLocaleString()} answers, ${PLANS.pro.monthly.solve} solves and ${PLANS.pro.monthly.sttSeconds / 3600} hours of transcription a month for ${PLANS.pro.price}. Or ${CREDIT_PACK.credits} credits for ${CREDIT_PACK.price}.`}{" "}
+                : `Pro: ${PLANS.pro.monthly.answer.toLocaleString()} answers, ${PLANS.pro.monthly.solve} solves a month for ${PLANS.pro.price}. Or ${CREDIT_PACK.credits} credits for ${CREDIT_PACK.price}.`}{" "}
               Payment opens in your browser.
             </span>
           </div>
@@ -268,7 +267,7 @@ export function AboutSettings({
           <strong>Send crash reports</strong>
           <span>
             When SwiftCue crashes or hits an error, send the technical details (the error, the app version and Windows version) to your SwiftCue
-            server at {settings.serverUrl}. Never your transcript, stories, documents or answers. Off by default.
+            server at {settings.serverUrl}. Never your transcript, documents or answers. Off by default.
           </span>
         </div>
         <div className="control">

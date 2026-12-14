@@ -1,15 +1,4 @@
-import {
-  detectQuestion,
-  isFollowUp,
-  LocalPipeline,
-  matchRoutine,
-  missingRoutine,
-  summarizeCoaching,
-  type RoutineAnswer,
-  type Snapshot,
-  type Speaker,
-  type Story,
-} from "@swiftcue/engine";
+import { detectQuestion, isCommonQuestion, isFollowUp, LocalPipeline, summarizeCoaching, type Snapshot, type Speaker } from "@swiftcue/engine";
 import type { AppCommand, OverlayState, OverlayStatus } from "@swiftcue/shared";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AnswerCard } from "../answer/AnswerCard";
@@ -26,7 +15,6 @@ import { ScreenCard } from "../solve/ScreenCard";
 import { useSolver } from "../solve/useSolver";
 import type { TranscriptEvent } from "../transcribe/types";
 import { AlertIcon, ChipIcon, LayersIcon, LiveIcon, MicIcon, ResetIcon, ReturnIcon, SpeakerIcon, StopIcon } from "../ui/icons";
-import { CodePane, CueCard } from "./CueCard";
 import { useAudioSession, type AudioSessionState } from "./useAudioSession";
 
 interface Line {
@@ -40,27 +28,26 @@ const MAX_LINES = 200;
 
 export function LiveSession({
   hidden,
-  stories,
-  routine,
   documents,
   settings,
+  serverModel = null,
   onListening,
   onOpenSettings,
   onSettings,
   onSessionSave,
 }: {
   hidden: boolean;
-  stories: Story[];
-  routine: RoutineAnswer[];
   documents: ContextDocument[];
   settings: AppSettings;
+  /** The OpenAI model the server reported. */
+  serverModel?: string | null;
   onListening: (on: boolean) => void;
   onOpenSettings: () => void;
   onSettings: (partial: Partial<AppSettings>) => void;
   onSessionSave: (session: SessionRecord) => void;
 }) {
   const platform = usePlatform();
-  const recorder = useSessionRecorder(settings.mode, onSessionSave);
+  const recorder = useSessionRecorder(onSessionSave);
   const pipeline = useRef(new LocalPipeline());
   const [snap, setSnap] = useState<Snapshot>(pipeline.current.snapshot());
   const [lines, setLines] = useState<Line[]>([]);
@@ -73,20 +60,11 @@ export function LiveSession({
 
   const answers = useAnswers({
     settings,
-    stories,
-    routine,
     documents,
     // Context for follow-ups: what was said before this question. The question itself is
     // added to the transcript in the same event, so it is not in this render's lines yet.
     recent: () => linesRef.current.slice(-11).map((line) => ({ speaker: line.speaker, text: line.text })),
-    matchedStory: () => {
-      const cue = pipeline.current.snapshot().cue;
-      return cue?.status === "ready" ? (cue.sources[0]?.title ?? null) : null;
-    },
   });
-
-  useEffect(() => setSnap(pipeline.current.setStories(stories)), [stories]);
-  useEffect(() => setSnap(pipeline.current.setRoutine(routine)), [routine]);
 
   function onTranscript(event: TranscriptEvent) {
     const speaker = speakerFor(event.channel, pipeline.current.snapshot(), event.text);
@@ -191,18 +169,13 @@ export function LiveSession({
     recorder.line(speaker, text);
   }
 
-  // History: each settled question with its cue, each finished AI answer, each solution.
+  // History: each settled question, each finished AI answer, each solution.
   const { question: recordQuestion, answer: recordAnswer, solve: recordSolve } = recorder;
-  const cue = snap.cue;
+  const heard = snap.question;
   useEffect(() => {
-    if (!cue || snap.early) return;
-    recordQuestion(
-      cue.question,
-      cue.questionKind,
-      cue.status === "ready" ? (cue.sources[0]?.title ?? null) : null,
-      cue.status === "ready" ? cue.claim : null,
-    );
-  }, [cue, snap.early, recordQuestion]);
+    if (!heard || snap.early) return;
+    recordQuestion(heard.text, heard.kind);
+  }, [heard, snap.early, recordQuestion]);
   const answerState = answers.state;
   useEffect(() => {
     if (answerState.status === "done" && answerState.text) recordAnswer(answerState.question, answerState.text, answerState.model);
@@ -238,15 +211,11 @@ export function LiveSession({
     if (active) setSnap(pipeline.current.markListening());
   }
 
-  const confirmed = stories.filter((story) => story.confirmed).length;
-  const blank = missingRoutine(routine).length;
+  const enabled = documents.filter((doc) => doc.enabled);
   const readiness = [
-    { ok: confirmed > 0, text: confirmed > 0 ? `${confirmed} confirmed ${confirmed === 1 ? "story" : "stories"}` : "No confirmed stories yet" },
-    { ok: blank === 0, text: blank === 0 ? "Required answers written" : `${blank} required ${blank === 1 ? "answer is" : "answers are"} blank` },
-    {
-      ok: true,
-      text: settings.mode === "cloud" ? "Cloud transcription" : `Local Whisper ${settings.localModel}`,
-    },
+    { ok: enabled.some((doc) => doc.kind === "resume"), text: enabled.some((doc) => doc.kind === "resume") ? "Resume added" : "No resume yet (Documents)" },
+    { ok: enabled.some((doc) => doc.kind === "job"), text: enabled.some((doc) => doc.kind === "job") ? "Job description added" : "No job description yet" },
+    { ok: true, text: `Whisper ${settings.localModel} on this device` },
   ];
   const liveLines = (Object.entries(partials) as Array<[Speaker, string | undefined]>).filter(([, text]) => text);
 
@@ -260,7 +229,7 @@ export function LiveSession({
         <div className="page-actions">
           <StatusPill state={state} snap={snap} />
           {active ? <AudioChips state={state} /> : null}
-          <button type="button" className="btn ghost" onClick={clear} title="Clear the card, answer, solution and transcript">
+          <button type="button" className="btn ghost" onClick={clear} title="Clear the answer, solution and transcript">
             <ResetIcon />
             Clear
           </button>
@@ -317,16 +286,17 @@ export function LiveSession({
 
         <div className="session-grid">
           <div className="session-main">
-            <CueCard cue={snap.cue} early={snap.early} readiness={readiness} />
             <AnswerCard
               state={answers.state}
               settings={settings}
               onStop={() => answers.controller.stop()}
               onRegenerate={() => answers.controller.regenerate()}
               onOpenSettings={onOpenSettings}
+              heard={heard ? { text: heard.text, early: snap.early, followUp: heard.followUp, kind: heard.kind } : null}
+              serverModel={serverModel}
+              readiness={readiness}
             />
-            <ScreenCard solver={solver} settings={settings} onSettings={onSettings} onOpenSettings={onOpenSettings} />
-            <CodePane cue={snap.cue} />
+            <ScreenCard solver={solver} settings={settings} onSettings={onSettings} onOpenSettings={onOpenSettings} serverModel={serverModel} />
           </div>
           <div className="session-side">
             <section className="card transcript" aria-label="Transcript">
@@ -409,7 +379,7 @@ export function LiveSession({
         />
         <kbd>Ctrl K</kbd>
         <button type="submit" className="btn primary" disabled={!draft.trim()}>
-          Show cue
+          Answer
         </button>
       </form>
     </section>
@@ -421,7 +391,7 @@ function speakerFor(channel: Channel, snap: Snapshot, text: string): Speaker {
   if (channel === "you") return "candidate";
   // One microphone hears both people: decide from the words and the session state.
   if (snap.state !== "ready") return "interviewer";
-  if (matchRoutine(text) || isFollowUp(text) || detectQuestion(text).isQuestion) return "interviewer";
+  if (isCommonQuestion(text) || isFollowUp(text) || detectQuestion(text).isQuestion) return "interviewer";
   return "candidate";
 }
 
@@ -433,12 +403,10 @@ function statusOf(state: AudioSessionState, snap: Snapshot): OverlayState["statu
   if (state.phase === "error") return { tone: "danger", text: "Not listening" };
   if (state.phase === "live") {
     return snap.early
-      ? { tone: "accent", text: "Early cue" }
-      : { tone: "live", text: snap.state === "hearing" ? "Hearing a question" : "Listening" };
+      ? { tone: "accent", text: "Hearing a question" }
+      : { tone: "live", text: snap.state === "ready" ? "Question heard" : "Listening" };
   }
-  if (snap.cue?.status === "ready") return { tone: "live", text: "Cue ready" };
-  if (snap.cue?.status === "missing") return { tone: "warn", text: "Answer missing" };
-  if (snap.cue?.status === "no_story") return { tone: "warn", text: "No story on file" };
+  if (snap.question) return { tone: "live", text: "Question heard" };
   return { tone: "", text: "Ready" };
 }
 
@@ -450,23 +418,10 @@ function overlayStateOf(
   settings: AppSettings,
   focus: "answer" | "solve",
 ): OverlayState {
-  const cue = snap.cue;
-  let cueView: OverlayState["cue"] = null;
-  if (cue?.status === "ready") {
-    cueView = {
-      label: snap.early ? "Still being asked" : "Say this",
-      claim: cue.claim,
-      number: cue.number,
-      warning: cue.withheld.length ? `Do not claim: ${cue.withheld.join(", ")}` : null,
-    };
-  } else if (cue) {
-    cueView = { label: cue.status === "missing" ? "Answer missing" : "No story on file", claim: cue.notice, number: null, warning: null };
-  }
   return {
     listening: audio.phase !== "idle" && audio.phase !== "error",
     status: statusOf(audio, snap),
-    question: answer.question || cue?.question || "",
-    cue: cueView,
+    question: answer.question || snap.question?.text || "",
     answer: { status: answer.status, text: answer.text, early: answer.early, error: answer.error, model: answer.model },
     solve: { status: solve.status, text: solve.text, error: solve.error, run: solve.run },
     focus,
@@ -534,7 +489,7 @@ function clock(at: number): string {
 }
 
 function sourceSummary(settings: AppSettings, systemAudio: "loopback" | "share"): string {
-  const engine = settings.mode === "cloud" ? "Cloud" : `Local · Whisper ${settings.localModel}`;
+  const engine = `Whisper ${settings.localModel} on this device`;
   if (settings.interviewerSource === "microphone") return `${engine} · one microphone for the room`;
   const call = systemAudio === "loopback" ? "PC audio" : "shared tab";
   return `${engine} · ${call}${settings.captureMic ? " + your mic" : ""}`;

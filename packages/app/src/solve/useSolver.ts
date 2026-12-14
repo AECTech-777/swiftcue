@@ -1,13 +1,14 @@
 import type { CapturedImage, CaptureSource } from "@swiftcue/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { providerFor } from "../answer/useAnswers";
+import { recognizeText } from "../ocr/ocr";
 import { usePlatform } from "../platform";
 import type { AppSettings } from "../settings/model";
 import { IDLE_SOLVE, SolveController, type SolveState } from "./controller";
 import { prepareImage, type Region } from "./image";
 
 /**
- * The screen solver for the session: capture -> prepare -> solve, one at a time.
+ * The screen solver for the session: capture -> prepare -> read the text (OCR) -> solve, one at a time.
  * Keeps the last full capture so a region of it can be solved again.
  */
 export function useSolver(settings: AppSettings) {
@@ -29,24 +30,20 @@ export function useSolver(settings: AppSettings) {
   if (!controller.current) {
     controller.current = new SolveController(
       () => providerFor(latest.current),
-      (image, text) => {
+      (image) => recognizeText(image.canvas, "screen"),
+      (screenText, note) => {
         const s = latest.current;
-        return {
-          model: s.mode === "cloud" ? s.cloudModel : s.ollamaVisionModel || s.ollamaModel || "ollama",
-          image: { mediaType: image.mediaType, data: image.data },
-          language: s.codeLanguage === "auto" ? null : s.codeLanguage,
-          note: text,
-        };
+        return { text: screenText, language: s.codeLanguage === "auto" ? null : s.codeLanguage, note };
       },
       setState,
     );
   }
   const solver = controller.current;
 
-  const { aiEnabled, mode } = settings;
+  const { aiEnabled, serverUrl } = settings;
   useEffect(() => {
     solver.reset();
-  }, [aiEnabled, mode, solver]);
+  }, [aiEnabled, serverUrl, solver]);
   useEffect(() => () => solver.reset(), [solver]);
 
   const refreshSources = useCallback(async () => {

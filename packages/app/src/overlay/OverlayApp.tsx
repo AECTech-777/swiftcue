@@ -1,7 +1,7 @@
 import type { OverlayMessage, OverlayState, OverlayStatus } from "@swiftcue/shared";
 import { useEffect, useState } from "react";
 import { Markdown } from "../answer/Markdown";
-import { AlertIcon, CloseIcon, CursorIcon, ExpandIcon, LiveIcon, LogoMark, ScanIcon, ShieldIcon, StopIcon } from "../ui/icons";
+import { CloseIcon, CursorIcon, ExpandIcon, LiveIcon, LogoMark, ScanIcon, ShieldIcon, StopIcon } from "../ui/icons";
 
 /** What the overlay window needs from its host. */
 export interface OverlayBridge {
@@ -63,8 +63,7 @@ export function OverlayApp({ bridge }: { bridge: OverlayBridge }) {
   }
 
   const answerBusy = state.answer.status === "waiting" || state.answer.status === "streaming";
-  const solveBusy = ["capturing", "waiting", "thinking", "streaming"].includes(state.solve.status);
-  const showSolve = tab === "solve" && state.solve.run > 0;
+  const solveBusy = ["capturing", "reading", "waiting", "thinking", "streaming"].includes(state.solve.status);
 
   return (
     <div className={clickThrough ? "overlay click-through" : "overlay"} data-testid="overlay">
@@ -137,20 +136,6 @@ export function OverlayApp({ bridge }: { bridge: OverlayBridge }) {
         </div>
       ) : null}
 
-      {state.cue && !showSolve ? (
-        <div className="ov-cue" data-testid="ov-cue">
-          <span className="ov-label">{state.cue.label}</span>
-          <span className="ov-claim">{state.cue.claim}</span>
-          {state.cue.number ? <span className="ov-number">{state.cue.number}</span> : null}
-          {state.cue.warning ? (
-            <span className="ov-warning">
-              <AlertIcon />
-              {state.cue.warning}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-
       <nav className="ov-tabs" aria-label="Result">
         <button type="button" className={tab === "answer" ? "on" : ""} onClick={() => setTab("answer")}>
           AI answer
@@ -193,8 +178,10 @@ export function OverlayApp({ bridge }: { bridge: OverlayBridge }) {
           <p className="faint">
             {state.solve.status === "capturing"
               ? "Capturing the screen…"
-              : state.solve.status === "waiting"
+              : state.solve.status === "reading"
                 ? "Reading the screen…"
+                : state.solve.status === "waiting"
+                ? "Solving…"
                 : state.solve.status === "thinking"
                   ? "Thinking…"
                   : `Show a coding problem on screen and press ${keys(state.shortcuts.capture) || "the capture button"}.`}

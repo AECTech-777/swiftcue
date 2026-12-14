@@ -15,7 +15,7 @@ tests/e2e/.output/
 coverage/
 .electron-test/
 
-# Secrets and local config. The server reads DEEPGRAM_API_KEY from the environment.
+# Secrets and local config. The server reads OPENAI_API_KEY from the environment.
 .env
 .env.*
 !.env.example

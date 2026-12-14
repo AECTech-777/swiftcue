@@ -1,8 +1,7 @@
-import { CLOUD_MODELS, CODE_LANGUAGES, modelForPlan, PLANS, type ShortcutReport } from "@swiftcue/shared";
-import { listOllamaModels } from "../answer/providers";
+import { CODE_LANGUAGES, type ShortcutReport } from "@swiftcue/shared";
 import { useEffect, useState } from "react";
 import { usePlatform } from "../platform";
-import { isHttpUrl, type AppSettings, type LocalModel } from "./model";
+import type { AppSettings, LocalModel } from "./model";
 import { OverlaySettings } from "./OverlaySettings";
 import { AdvancedSettings } from "./AdvancedSettings";
 import type { ServerSummary } from "../account/ServerStatus";
@@ -11,9 +10,8 @@ import type { Account } from "../account/useAccount";
 import type { UpdateStatus } from "../platform";
 import type { TranscriberStatus } from "../transcribe/types";
 import { preloadLocalModel } from "../transcribe/whisper";
-import { AlertIcon, CheckIcon, ChipIcon, CloudIcon, DownloadIcon, MicIcon, ScanIcon, ShieldIcon, SparkIcon, SpeakerIcon } from "../ui/icons";
+import { CheckIcon, ChipIcon, DownloadIcon, MicIcon, ScanIcon, ShieldIcon, SparkIcon, SpeakerIcon } from "../ui/icons";
 import { Segmented, Switch } from "../ui/Switch";
-
 
 export function SettingsPage({
   settings,
@@ -24,6 +22,7 @@ export function SettingsPage({
   update = null,
   serverSummary = null,
   onServerCheck,
+  aiModel = null,
 }: {
   settings: AppSettings;
   onChange: (partial: Partial<AppSettings>) => void;
@@ -33,46 +32,16 @@ export function SettingsPage({
   update?: UpdateStatus | null;
   serverSummary?: ServerSummary | null;
   onServerCheck?: () => void;
+  /** The OpenAI model the server answers with, from its health check. */
+  aiModel?: string | null;
 }) {
   const platform = usePlatform();
-  // Signed in: the plan decides which Claude models can run. The saved choice is kept for an upgrade.
-  const planId = account?.signedIn && account.info ? account.info.plan : null;
-  const runModel = modelForPlan(planId, settings.cloudModel);
-  const runLabel = CLOUD_MODELS.find((m) => m.id === runModel)?.label ?? "Claude";
-  const proOnly = planId !== null && planId !== "pro" && PLANS[planId].models.length < CLOUD_MODELS.length;
   const [model, setModel] = useState<{ state: "idle" | "loading" | "ready" | "error"; progress: number | null; text: string }>({
     state: "idle",
     progress: null,
     text: "",
   });
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
-  const [ollamaDraft, setOllamaDraft] = useState(settings.ollamaUrl);
-  const [ollama, setOllama] = useState<{ state: "idle" | "checking" | "ok" | "error"; models: string[]; text: string }>({
-    state: "idle",
-    models: [],
-    text: "",
-  });
-
-  async function checkOllama() {
-    const url = ollamaDraft.trim().replace(/\/+$/, "");
-    if (!isHttpUrl(url)) {
-      setOllama({ state: "error", models: [], text: "Enter an http:// address, usually http://127.0.0.1:11434." });
-      return;
-    }
-    onChange({ ollamaUrl: url });
-    setOllama((o) => ({ ...o, state: "checking" }));
-    try {
-      const models = await listOllamaModels(url);
-      setOllama(
-        models.length
-          ? { state: "ok", models, text: `Ollama is running with ${models.length} ${models.length === 1 ? "model" : "models"}.` }
-          : { state: "error", models, text: "Ollama is running but has no models. Run: ollama pull llama3.2" },
-      );
-    } catch {
-      setOllama({ state: "error", models: [], text: `Ollama is not running at ${url}. Install it from ollama.com, then start it.` });
-    }
-  }
-
   useEffect(() => {
     const refresh = () =>
       void navigator.mediaDevices
@@ -108,35 +77,18 @@ export function SettingsPage({
         <div className="settings">
           <section className="card" aria-label="Transcription">
             <header className="card-head">
-              {settings.mode === "cloud" ? <CloudIcon /> : <ChipIcon />}
-              Mode and transcription
+              <ChipIcon />
+              Speech to text
             </header>
             <div className="setting-row">
               <div className="label">
-                <strong>Mode</strong>
-                <span>
-                  {settings.mode === "cloud"
-                    ? "Fastest and most accurate: Deepgram transcription and Claude answers, through your SwiftCue server."
-                    : "Whisper transcription and Ollama answers on this device. Nothing leaves it."}
-                </span>
-              </div>
-              <div className="control">
-                <Segmented
-                  label="Mode"
-                  value={settings.mode}
-                  onChange={(mode) => onChange({ mode })}
-                  options={[
-                    { value: "cloud", label: "Cloud", icon: <CloudIcon /> },
-                    { value: "local", label: "Local", icon: <ChipIcon /> },
-                  ]}
-                />
+                <strong>Whisper on this device</strong>
+                <span>Speech is turned into text on this PC. Audio never leaves it; only the text of each question goes to the server.</span>
               </div>
             </div>
-            {settings.mode === "cloud" ? null : (
-              <>
                 <div className="setting-row">
                   <div className="label">
-                    <strong>Model</strong>
+                    <strong>Whisper model</strong>
                     <span>
                       {settings.localModel === "tiny.en"
                         ? "tiny.en · about 41 MB · fastest, less accurate"
@@ -145,7 +97,7 @@ export function SettingsPage({
                   </div>
                   <div className="control">
                     <Segmented
-                      label="Local model"
+                      label="Whisper model"
                       value={settings.localModel}
                       onChange={(localModel) => {
                         onChange({ localModel });
@@ -185,11 +137,9 @@ export function SettingsPage({
                     </button>
                   </div>
                 </div>
-              </>
-            )}
           </section>
 
-          {settings.mode === "cloud" && account ? <AccountSettings account={account} /> : null}
+          {account ? <AccountSettings account={account} /> : null}
 
           <section className="card" aria-label="AI answers">
             <header className="card-head">
@@ -199,95 +149,20 @@ export function SettingsPage({
             <div className="setting-row">
               <div className="label">
                 <strong>Generate answers</strong>
-                <span>Writes an answer to each interviewer question from your documents, confirmed stories and written answers. It never invents experience.</span>
+                <span>Sends the text of each interviewer question, with the text of your documents, to your SwiftCue server, which writes an answer with OpenAI. It never invents experience.</span>
               </div>
               <div className="control">
                 <Switch label="Generate answers" checked={settings.aiEnabled} onChange={(aiEnabled) => onChange({ aiEnabled })} />
               </div>
             </div>
-            {settings.mode === "cloud" ? (
-              <div className="setting-row">
-                <div className="label">
-                  <strong>Claude model</strong>
-                  <span data-testid="model-note">
-                    {proOnly
-                      ? `${PLANS[planId!].label} uses ${runLabel}. The other models come with Pro.`
-                      : `${CLOUD_MODELS.find((m) => m.id === runModel)?.note ?? ""}. Uses your SwiftCue server's Anthropic key.`}
-                  </span>
-                </div>
-                <div className="control">
-                  <Segmented
-                    label="Claude model"
-                    value={runModel}
-                    disabled={!settings.aiEnabled}
-                    onChange={(cloudModel) => onChange({ cloudModel })}
-                    options={CLOUD_MODELS.map((m) => {
-                      const locked = planId !== null && !PLANS[planId].models.includes(m.id);
-                      return {
-                        value: m.id,
-                        label: `${m.label.replace("Claude ", "")}${locked ? " · Pro" : ""}`,
-                        disabled: locked,
-                        title: locked ? "Comes with Pro" : undefined,
-                      };
-                    })}
-                  />
-                </div>
+            <div className="setting-row">
+              <div className="label">
+                <strong>Model</strong>
+                <span data-testid="model-note">
+                  {aiModel ? `OpenAI ${aiModel}, chosen on the server (OPENAI_MODEL).` : "The OpenAI model is chosen on the server (OPENAI_MODEL)."}
+                </span>
               </div>
-            ) : (
-              <>
-                <div className="setting-row">
-                  <div className="label">
-                    <strong>Ollama</strong>
-                    <span>Runs a model on this PC. Install it from ollama.com and pull a model, such as llama3.2.</span>
-                  </div>
-                  <div className="control">
-                    <input
-                      className="input"
-                      aria-label="Ollama address"
-                      value={ollamaDraft}
-                      spellCheck={false}
-                      onChange={(event) => setOllamaDraft(event.target.value)}
-                      onBlur={() => {
-                        const url = ollamaDraft.trim().replace(/\/+$/, "");
-                        if (isHttpUrl(url)) onChange({ ollamaUrl: url });
-                      }}
-                    />
-                    <button type="button" className="btn" onClick={() => void checkOllama()} disabled={ollama.state === "checking"}>
-                      {ollama.state === "checking" ? "Checking…" : "Check"}
-                    </button>
-                  </div>
-                </div>
-                {ollama.state === "ok" || ollama.state === "error" ? (
-                  <div className="setting-note">
-                    <p className={ollama.state === "ok" ? "notice" : "notice warn"} data-testid="ollama-check">
-                      {ollama.state === "ok" ? <CheckIcon color="var(--live)" /> : <AlertIcon />}
-                      {ollama.text}
-                    </p>
-                  </div>
-                ) : null}
-                <div className="setting-row">
-                  <div className="label">
-                    <strong>Model</strong>
-                    <span>{settings.ollamaModel ? `Answers use ${settings.ollamaModel}.` : "Answers use the first installed model."}</span>
-                  </div>
-                  <div className="control">
-                    <select
-                      className="input"
-                      aria-label="Ollama model"
-                      value={settings.ollamaModel}
-                      onChange={(event) => onChange({ ollamaModel: event.target.value })}
-                    >
-                      <option value="">First installed model</option>
-                      {[...new Set([...ollama.models, settings.ollamaModel].filter(Boolean))].map((name) => (
-                        <option key={name} value={name}>
-                          {name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              </>
-            )}
+            </div>
           </section>
 
           <section className="card" aria-label="Screen solver">
@@ -300,7 +175,7 @@ export function SettingsPage({
                 <strong>Code language</strong>
                 <span>
                   {settings.codeLanguage === "auto"
-                    ? "Matches the starter code or editor in the screenshot; Python when there is none."
+                    ? "Matches the starter code in the screenshot; Python when there is none."
                     : `Solutions are written in ${settings.codeLanguage}.`}
                 </span>
               </div>
@@ -320,42 +195,15 @@ export function SettingsPage({
                 </select>
               </div>
             </div>
-            {settings.mode === "cloud" ? (
-              <div className="setting-row">
-                <div className="label">
-                  <strong>Model</strong>
-                  <span>
-                    {runLabel}, the same as AI answers. It reasons before it
-                    writes, so the first words take a few seconds.
-                  </span>
-                </div>
+            <div className="setting-row">
+              <div className="label">
+                <strong>How it works</strong>
+                <span>
+                  The screenshot's text is read on this PC (OCR), and only that text goes to the server. The model reasons
+                  before it writes, so the first words take a few seconds.
+                </span>
               </div>
-            ) : (
-              <div className="setting-row">
-                <div className="label">
-                  <strong>Vision model</strong>
-                  <span>
-                    Screenshots need an Ollama model that reads images, such as qwen2.5vl or llama3.2-vision.{" "}
-                    {settings.ollamaVisionModel ? `Uses ${settings.ollamaVisionModel}.` : "Uses the answer model."}
-                  </span>
-                </div>
-                <div className="control">
-                  <select
-                    className="input"
-                    aria-label="Ollama vision model"
-                    value={settings.ollamaVisionModel}
-                    onChange={(event) => onChange({ ollamaVisionModel: event.target.value })}
-                  >
-                    <option value="">Same as answers</option>
-                    {[...new Set([...ollama.models, settings.ollamaVisionModel].filter(Boolean))].map((name) => (
-                      <option key={name} value={name}>
-                        {name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            )}
+            </div>
           </section>
 
           <OverlaySettings settings={settings} onChange={onChange} report={shortcutReport} />
@@ -392,7 +240,7 @@ export function SettingsPage({
               <div className="setting-row">
                 <div className="label">
                   <strong>Hear my answers</strong>
-                  <span>Transcribes your microphone too, for delivery checks: fillers, vague words, a missing number.</span>
+                  <span>Transcribes your microphone too, on this device, for delivery checks: pace, fillers and vague words.</span>
                 </div>
                 <div className="control">
                   <Switch label="Hear my answers" checked={settings.captureMic} onChange={(captureMic) => onChange({ captureMic })} />
@@ -433,11 +281,11 @@ export function SettingsPage({
             </header>
             <div className="setting-row">
               <div className="label">
-                <strong>Stories and answers</strong>
+                <strong>Documents and history</strong>
                 <span>
                   {platform.kind === "desktop"
-                    ? "Kept on this PC in %APPDATA%\\SwiftCue. Cue matching always runs on this device."
-                    : "Kept in this browser only. Cue matching always runs on this device."}
+                    ? "Kept on this PC in %APPDATA%\\SwiftCue. Text is read from files and screenshots on this device."
+                    : "Kept in this browser only. Text is read from files and screenshots on this device."}
                 </span>
               </div>
             </div>
@@ -445,9 +293,9 @@ export function SettingsPage({
               <div className="label">
                 <strong>Audio and answers</strong>
                 <span>
-                  {settings.mode === "cloud"
-                    ? "Audio streams to Deepgram while you listen. Questions, your documents and stories go to Claude through your server to write answers. SwiftCue stores no recordings."
-                    : "Audio and answers stay on this device (Whisper and Ollama). SwiftCue stores no recordings."}
+                  Audio and images never leave this device. Only text goes to your SwiftCue server: each question with the
+                  recent transcript, the text of your enabled documents, and the text read from a screenshot. The server
+                  sends it to OpenAI to write the answer. SwiftCue stores no recordings.
                 </span>
               </div>
             </div>

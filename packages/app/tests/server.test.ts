@@ -34,7 +34,7 @@ test("server addresses are checked and tidied", () => {
 });
 
 test("the status line says what works, and what the user can do", () => {
-  const health: HealthResponse = { ok: true, version: "0.5.1", stt: true, ai: true, accounts: false, billing: false };
+  const health: HealthResponse = { ok: true, version: "0.6.0", ai: true, model: "gpt-test", accounts: false, billing: false };
   const on = (h: HealthResponse = health) => ({ state: "online" as const, health: h, checkedAt: 1 });
   const opts = { aiEnabled: true, signInNeeded: false };
 
@@ -45,10 +45,9 @@ test("the status line says what works, and what the user can do", () => {
     title: "Server offline",
     detail: "Can't reach the SwiftCue server. Retrying…",
   });
-  assert.deepEqual(describeServer(on(), opts), { tone: "ok", title: "Server online", detail: "Transcription and AI answers are ready." });
+  assert.deepEqual(describeServer(on(), opts), { tone: "ok", title: "Server online", detail: "AI answers are ready." });
   assert.match(describeServer(on({ ...health, ai: false }), opts)!.detail, /AI answers are off/);
-  // AI off in the app: the server's missing Claude key doesn't matter.
+  // AI off in the app: the server's missing OpenAI key doesn't matter.
   assert.equal(describeServer(on({ ...health, ai: false }), { aiEnabled: false, signInNeeded: false })!.tone, "ok");
-  assert.match(describeServer(on({ ...health, stt: false }), opts)!.detail, /Transcription is off/);
   assert.deepEqual(describeServer(on(), { aiEnabled: true, signInNeeded: true }), { tone: "warn", title: "Server online", detail: "Sign in under Settings → Account." });
 });

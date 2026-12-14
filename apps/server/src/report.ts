@@ -1,27 +1,13 @@
-import type Anthropic from "@anthropic-ai/sdk";
-import { buildReportMessage, CLOUD_MODELS, REPORT_LIMITS, REPORT_RULES, type ReportRequest, type TranscriptTurn } from "@swiftcue/shared";
+import { buildReportMessage, REPORT_LIMITS, REPORT_RULES, type ReportRequest, type TranscriptTurn } from "@swiftcue/shared";
 import type { Context } from "hono";
-import { fallbackFor, streamMessages, type Metering } from "./answer";
+import { streamText, type AiConfig, type Metering } from "./ai";
 
-/** Streams the after-interview debrief. Not time-critical, so "medium" effort. */
-export function streamReport(
-  c: Context,
-  client: Anthropic,
-  request: ReportRequest,
-  log: ((line: string) => void) | null = null,
-  metering: Metering | null = null,
-) {
-  return streamMessages(
+/** Streams the after-interview debrief. Not time-critical, so the deeper effort. */
+export function streamReport(c: Context, ai: AiConfig, request: ReportRequest, cacheKey: string | null, log: ((line: string) => void) | null = null, metering: Metering | null = null) {
+  return streamText(
     c,
-    client,
-    {
-      model: request.model,
-      max_tokens: 8000,
-      ...fallbackFor(request.model),
-      output_config: { effort: "medium" },
-      system: REPORT_RULES,
-      messages: [{ role: "user", content: buildReportMessage(request) }],
-    },
+    ai,
+    { instructions: REPORT_RULES, input: buildReportMessage(request), maxOutputTokens: 8000, effort: ai.deepEffort, cacheKey },
     "report",
     log,
     metering,
@@ -32,7 +18,6 @@ export function streamReport(
 export function parseReportRequest(raw: unknown): ReportRequest | string {
   if (!raw || typeof raw !== "object") return "The request body must be JSON.";
   const body = raw as Record<string, unknown>;
-  if (typeof body.model !== "string" || !CLOUD_MODELS.some((model) => model.id === body.model)) return "Unknown model.";
   if (!Array.isArray(body.transcript) || !Array.isArray(body.questions)) return "The session is malformed.";
   const transcript = body.transcript
     .filter((t): t is TranscriptTurn => {
@@ -42,10 +27,10 @@ export function parseReportRequest(raw: unknown): ReportRequest | string {
     .slice(-REPORT_LIMITS.transcriptTurns)
     .map((t) => ({ speaker: t.speaker, text: t.text.slice(0, REPORT_LIMITS.turnChars) }));
   const questions = body.questions
-    .filter((q): q is { question: string; story: unknown } => !!q && typeof (q as { question?: unknown }).question === "string")
+    .filter((q): q is { question: string } => !!q && typeof (q as { question?: unknown }).question === "string")
     .slice(0, REPORT_LIMITS.questions)
-    .map((q) => ({ question: q.question.slice(0, 2000), story: typeof q.story === "string" ? q.story.slice(0, 200) : null }));
+    .map((q) => ({ question: q.question.slice(0, 2000) }));
   if (!transcript.length && !questions.length) return "The session is empty.";
   const coaching = typeof body.coaching === "string" ? body.coaching.slice(0, 4000) : "";
-  return { model: body.model, transcript, questions, coaching };
+  return { transcript, questions, coaching };
 }

@@ -9,24 +9,21 @@ import test from "node:test";
 import { gzipSync } from "node:zlib";
 import Stripe from "stripe";
 import { createApp, type ServerConfig } from "../src/app.ts";
-import { startMockAnthropic } from "./mockAnthropic.ts";
+import { startMockOpenAI } from "./mockOpenAI.ts";
 import { startMockStripe } from "./mockStripe.ts";
 
 const WEBHOOK_SECRET = "whsec_test_secret";
 
 function config(overrides: Partial<ServerConfig>): ServerConfig {
   return {
-    deepgramApiKey: "dg-key",
-    deepgramApiUrl: "",
-    deepgramListenUrl: "wss://example.test/v1/listen",
-    anthropicApiKey: "sk-test",
-    anthropicBaseUrl: null,
+    openaiApiKey: "sk-test",
+    openaiBaseUrl: null,
+    openaiModel: "gpt-test",
+    openaiEffort: "low",
+    openaiDeepEffort: "medium",
     clientKey: null,
     allowedOrigins: ["app://swiftcue"],
-    rateLimitPerMinute: 1000,
     answerRateLimitPerMinute: 1000,
-    tokenTtlSeconds: 30,
-    fetch: async () => new Response(JSON.stringify({ access_token: "jwt", expires_in: 30 }), { status: 200 }),
     log: null,
     accountsDb: ":memory:",
     crashDir: null,
@@ -63,12 +60,10 @@ const account = async (url: string, token: string) =>
   (await (await fetch(`${url}/v1/account`, { headers: { Authorization: `Bearer ${token}` } })).json()) as AccountInfo;
 
 const answerRequest = (): AnswerRequest => ({
-  model: "claude-haiku-5-5",
-  profile: { documents: [], stories: [], answers: [], doNotClaim: [] },
+  profile: { documents: [] },
   question: "Why this role?",
   questionKind: "general",
   recent: [],
-  matchedStory: null,
 });
 
 // ---------- Sign-up and sign-in ----------
@@ -121,25 +116,25 @@ test("new accounts per address are capped per day; failed sign-ups and sign-ins 
   });
 });
 
-test("with accounts on, cloud features need a signed-in user", async () => {
-  await withServer({}, async (url) => {
-    for (const route of ["/v1/stt/token", "/v1/answer", "/v1/solve", "/v1/report", "/v1/stt/usage"]) {
+test("with accounts on, AI features need a signed-in user", async () => {
+  await withServer({ openaiApiKey: null }, async (url) => {
+    for (const route of ["/v1/answer", "/v1/solve", "/v1/report"]) {
       const res = await post(`${url}${route}`, {});
       assert.equal(res.status, 401, route);
       assert.match((await res.json()).error, /Sign in/);
     }
     const { token } = await signUp(url);
-    const res = await post(`${url}/v1/stt/token`, {}, token);
-    assert.equal(res.status, 200);
+    const res = await post(`${url}/v1/answer`, {}, token);
+    assert.equal(res.status, 503, "signed in: past the sign-in check (this server has no OpenAI key)");
   });
 });
 
 // ---------- Metering ----------
 
 test("answers count once their first words arrive, then credits take over, then a clear 402", async () => {
-  const anthropic = await startMockAnthropic({ firstTokenMs: 10 });
+  const openai = await startMockOpenAI({ firstTokenMs: 10 });
   try {
-    await withServer({ anthropicBaseUrl: anthropic.url }, async (url, app) => {
+    await withServer({ openaiBaseUrl: openai.baseUrl }, async (url, app) => {
       const { token } = await signUp(url);
       const accounts = app.services.accounts!;
       const id = accounts.userForToken(token)!.id;
@@ -154,7 +149,7 @@ test("answers count once their first words arrive, then credits take over, then 
       const body = await blocked.json();
       assert.equal(body.code, "limit_reached");
       assert.match(body.error, /Upgrade to Pro or buy credits/);
-      assert.equal(anthropic.requests.length, 1, "Claude was not called");
+      assert.equal(openai.requests.length, 1, "OpenAI was not called");
 
       accounts.addCredits(id, 2);
       await (await post(`${url}/v1/answer`, answerRequest(), token)).text();
@@ -163,14 +158,14 @@ test("answers count once their first words arrive, then credits take over, then 
       assert.equal(after.used.answer, PLANS.free.monthly.answer + 1);
     });
   } finally {
-    await anthropic.close();
+    await openai.close();
   }
 });
 
 test("an answer cancelled before its first words is not counted", async () => {
-  const anthropic = await startMockAnthropic({ firstTokenMs: 400 });
+  const openai = await startMockOpenAI({ firstTokenMs: 400 });
   try {
-    await withServer({ anthropicBaseUrl: anthropic.url }, async (url) => {
+    await withServer({ openaiBaseUrl: openai.baseUrl }, async (url) => {
       const { token } = await signUp(url);
       const controller = new AbortController();
       const res = await fetch(`${url}/v1/answer`, {
@@ -181,19 +176,19 @@ test("an answer cancelled before its first words is not counted", async () => {
       });
       await res.body!.getReader().read();
       controller.abort();
-      for (let i = 0; i < 50 && !anthropic.requests[0]?.aborted; i += 1) await new Promise((r) => setTimeout(r, 20));
-      assert.equal(anthropic.requests[0]!.aborted, true);
+      for (let i = 0; i < 50 && !openai.requests[0]?.aborted; i += 1) await new Promise((r) => setTimeout(r, 20));
+      assert.equal(openai.requests[0]!.aborted, true);
       assert.equal((await account(url, token)).used.answer, 0);
     });
   } finally {
-    await anthropic.close();
+    await openai.close();
   }
 });
 
 test("requests started together can't spend past the limit, and a cancelled one frees its place", async () => {
-  const anthropic = await startMockAnthropic({ firstTokenMs: 300 });
+  const openai = await startMockOpenAI({ firstTokenMs: 300 });
   try {
-    await withServer({ anthropicBaseUrl: anthropic.url }, async (url, app) => {
+    await withServer({ openaiBaseUrl: openai.baseUrl }, async (url, app) => {
       const { token } = await signUp(url);
       const accounts = app.services.accounts!;
       const id = accounts.userForToken(token)!.id;
@@ -203,7 +198,7 @@ test("requests started together can't spend past the limit, and a cancelled one 
       const responses = await Promise.all([1, 2, 3].map(() => post(`${url}/v1/answer`, answerRequest(), token)));
       await Promise.all(responses.map((res) => res.text()));
       assert.deepEqual(responses.map((res) => res.status).sort(), [200, 402, 402]);
-      assert.equal(anthropic.requests.length, 1, "only one reached Claude");
+      assert.equal(openai.requests.length, 1, "only one reached OpenAI");
       assert.equal((await account(url, token)).used.answer, PLANS.free.monthly.answer, "counted once, not three times");
 
       // With one left again: a request cancelled before its first words gives its place back.
@@ -218,7 +213,7 @@ test("requests started together can't spend past the limit, and a cancelled one 
       await cancelled.body!.getReader().read();
       assert.equal((await post(`${url}/v1/answer`, answerRequest(), token)).status, 402, "its place is held while it runs");
       controller.abort();
-      for (let i = 0; i < 50 && !anthropic.requests[1]?.aborted; i += 1) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 50 && !openai.requests[1]?.aborted; i += 1) await new Promise((r) => setTimeout(r, 20));
       await new Promise((r) => setTimeout(r, 50));
       const next = await post(`${url}/v1/answer`, answerRequest(), token);
       assert.equal(next.status, 200, "freed once the cancelled request ended");
@@ -226,47 +221,28 @@ test("requests started together can't spend past the limit, and a cancelled one 
       assert.equal((await account(url, token)).credits, 0, "the request that answered used the credit");
     });
   } finally {
-    await anthropic.close();
+    await openai.close();
   }
 });
 
-test("Free runs on its plan's model whatever the app asks for; Pro gets the model it asks for", async () => {
-  const anthropic = await startMockAnthropic({ firstTokenMs: 10 });
+test("every plan runs on the server's model, and the cache key is per user and not reversible", async () => {
+  const openai = await startMockOpenAI({ firstTokenMs: 10 });
   try {
-    await withServer({ anthropicBaseUrl: anthropic.url }, async (url, app) => {
+    await withServer({ openaiBaseUrl: openai.baseUrl }, async (url, app) => {
       const { token } = await signUp(url);
-      const opus = { ...answerRequest(), model: "claude-opus-5-5" };
-      const free = await (await post(`${url}/v1/answer`, opus, token)).text();
-      assert.equal(anthropic.requests[0]!.body.model, PLANS.free.models[0]);
-      assert.match(free, new RegExp(`"type":"start","model":"${PLANS.free.models[0]}"`), "the app is told which model ran");
-
-      app.services.accounts!.setSubscription(app.services.accounts!.userForToken(token)!.id, "cus_test", "active");
-      await (await post(`${url}/v1/answer`, opus, token)).text();
-      assert.equal(anthropic.requests[1]!.body.model, "claude-opus-5-5");
+      const free = await (await post(`${url}/v1/answer`, { ...answerRequest(), model: "gpt-expensive" }, token)).text();
+      assert.equal(openai.requests[0]!.body.model, "gpt-test");
+      assert.match(free, /"type":"start","model":"gpt-test"/, "the app is told which model ran");
+      const userId = app.services.accounts!.userForToken(token)!.id;
+      const key = String(openai.requests[0]!.body.prompt_cache_key);
+      assert.match(key, /^swiftcue-[0-9a-f]{24}$/);
+      assert.equal(key.includes(userId), false);
+      await (await post(`${url}/v1/answer`, answerRequest(), token)).text();
+      assert.equal(openai.requests[1]!.body.prompt_cache_key, key, "the same user keeps the same key");
     });
   } finally {
-    await anthropic.close();
+    await openai.close();
   }
-});
-
-test("transcription is metered from the app's reports, capped per report, and stops at the limit", async () => {
-  await withServer({}, async (url, app) => {
-    const { token } = await signUp(url);
-    const id = app.services.accounts!.userForToken(token)!.id;
-    const first = await post(`${url}/v1/stt/usage`, { seconds: 60 }, token);
-    assert.equal((await first.json()).remainingSeconds, PLANS.free.monthly.sttSeconds - 60);
-    await post(`${url}/v1/stt/usage`, { seconds: 100_000 }, token);
-    assert.equal((await account(url, token)).used.sttSeconds, 60 + 75, "one report can't claim more than 75 s");
-    await post(`${url}/v1/stt/usage`, { seconds: -50 }, token);
-    assert.equal((await account(url, token)).used.sttSeconds, 135, "negative reports are ignored");
-
-    app.services.accounts!.record(id, "sttSeconds", PLANS.free.monthly.sttSeconds);
-    const done = await post(`${url}/v1/stt/usage`, { seconds: 30 }, token);
-    assert.equal(done.status, 402);
-    assert.equal((await post(`${url}/v1/stt/token`, {}, token)).status, 402, "no new connections either");
-    app.services.accounts!.addCredits(id, 10);
-    assert.equal((await post(`${url}/v1/stt/token`, {}, token)).status, 200, "credits buy more minutes");
-  });
 });
 
 test("allowances reset each calendar month", async () => {
@@ -368,10 +344,10 @@ test("checkout and the portal go through Stripe; webhooks change plans and credi
 });
 
 test("without accounts the server works as before; billing needs accounts", async () => {
-  await withServer({ accountsDb: null }, async (url) => {
+  await withServer({ accountsDb: null, openaiApiKey: null }, async (url) => {
     const health = await (await fetch(`${url}/health`)).json();
     assert.equal(health.accounts, false);
-    assert.equal((await post(`${url}/v1/stt/token`, {})).status, 200);
+    assert.equal((await post(`${url}/v1/answer`, answerRequest())).status, 503, "no sign-in needed (and no OpenAI key here)");
     assert.equal((await post(`${url}/v1/auth/signup`, { email: "a@b.co", password: "long enough" })).status, 503);
   });
 });

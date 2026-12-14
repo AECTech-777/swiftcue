@@ -13,7 +13,7 @@ const MAX_REPORTS = 10;
 /**
  * Sends uncaught JavaScript errors to the SwiftCue server, only when the user turned on
  * crash reports. The report holds the error and stack, the app version and the platform:
- * no transcript, stories, documents or answers.
+ * no transcript, documents or answers.
  */
 export function installErrorReporter(config: () => ReporterConfig): () => void {
   let sent = 0;

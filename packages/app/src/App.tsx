@@ -1,6 +1,5 @@
-import { missingRoutine, type RoutineAnswer, type Story } from "@swiftcue/engine";
-import { CLOUD_MODELS, modelForPlan, PLANS, type ShortcutReport } from "@swiftcue/shared";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PLANS, type ShortcutReport } from "@swiftcue/shared";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAccount } from "./account/useAccount";
 import { installErrorReporter } from "./diagnostics";
 import { DocumentsPage } from "./documents/DocumentsPage";
@@ -13,19 +12,16 @@ import { SettingsPage } from "./settings/SettingsPage";
 import { readSettings, type AppSettings } from "./settings/model";
 import { describeServer, NoticeToast, ServerIndicator, useServerNotices } from "./account/ServerStatus";
 import { useServerStatus } from "./account/useServerStatus";
-import { loadRoutine, loadStories, saveRoutine, saveStories } from "./storage";
-import { StoryBank } from "./stories/StoryBank";
-import { BookIcon, ChipIcon, ClockIcon, CloudIcon, DocIcon, DownloadIcon, GearIcon, LiveIcon, LogoMark, PinIcon } from "./ui/icons";
+import { ClockIcon, CloudIcon, DocIcon, DownloadIcon, GearIcon, LiveIcon, LogoMark, PinIcon } from "./ui/icons";
 import { Switch } from "./ui/Switch";
 
-export type PageId = "session" | "stories" | "documents" | "history" | "settings";
+export type PageId = "session" | "documents" | "history" | "settings";
 
 const PAGES: Array<{ id: PageId; label: string; icon: typeof LiveIcon; key: string }> = [
   { id: "session", label: "Live session", icon: LiveIcon, key: "1" },
-  { id: "stories", label: "Stories", icon: BookIcon, key: "2" },
-  { id: "documents", label: "Documents", icon: DocIcon, key: "3" },
-  { id: "history", label: "History", icon: ClockIcon, key: "4" },
-  { id: "settings", label: "Settings", icon: GearIcon, key: "5" },
+  { id: "documents", label: "Documents", icon: DocIcon, key: "2" },
+  { id: "history", label: "History", icon: ClockIcon, key: "3" },
+  { id: "settings", label: "Settings", icon: GearIcon, key: "4" },
 ];
 
 const openUrl = (url: string) => void window.open(url, "_blank", "noopener");
@@ -34,8 +30,6 @@ export function App() {
   const platform = usePlatform();
   const { store } = platform;
   const [page, setPage] = useState<PageId>("session");
-  const [stories, setStories] = useState<Story[]>([]);
-  const [routine, setRoutine] = useState<RoutineAnswer[]>([]);
   const [documents, setDocuments] = useState<ContextDocument[]>([]);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [settings, setSettings] = useState<AppSettings>(() => readSettings(null, platform.serverUrl));
@@ -44,11 +38,9 @@ export function App() {
 
   useEffect(() => {
     let cancel = false;
-    void Promise.all([loadStories(store), loadRoutine(store), store.load("settings"), store.load("documents"), store.load("sessions")]).then(
-      ([items, answers, rawSettings, rawDocuments, rawSessions]) => {
+    void Promise.all([store.load("settings"), store.load("documents"), store.load("sessions")]).then(
+      ([rawSettings, rawDocuments, rawSessions]) => {
         if (cancel) return;
-        setStories(items);
-        setRoutine(answers);
         setDocuments(readDocuments(rawDocuments));
         setSessions(readSessions(rawSessions));
         setSettings(readSettings(rawSettings, platform.serverUrl));
@@ -59,14 +51,6 @@ export function App() {
       cancel = true;
     };
   }, [store, platform.serverUrl]);
-
-  useEffect(() => {
-    if (loaded) void saveStories(store, stories);
-  }, [store, stories, loaded]);
-
-  useEffect(() => {
-    if (loaded) void saveRoutine(store, routine);
-  }, [store, routine, loaded]);
 
   useEffect(() => {
     if (loaded) void store.save("documents", documents);
@@ -95,10 +79,11 @@ export function App() {
   );
 
   // Waits for the saved settings, so it never checks the default server address first.
-  const account = useAccount(settings.serverUrl, loaded && settings.mode === "cloud", openUrl);
+  const account = useAccount(settings.serverUrl, loaded, openUrl);
 
   // Is the SwiftCue server reachable? Shown in the sidebar, with a notice when it drops or comes back.
-  const server = useServerStatus(settings.serverUrl, loaded && settings.mode === "cloud");
+  const server = useServerStatus(settings.serverUrl, loaded);
+  const serverModel = server.status.state === "online" ? server.status.health.model || null : null;
   const [notice, dismissNotice] = useServerNotices(server.status);
   const refreshAccount = useRef(account.refresh);
   refreshAccount.current = account.refresh;
@@ -154,18 +139,8 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // The plan decides which Claude model runs (Free has its own). The session, history and sidebar
-  // use the model that will actually run; Settings keeps the user's choice for when the plan includes it.
-  const planId = settings.mode === "cloud" && account.signedIn && account.info ? account.info.plan : null;
-  const sessionSettings = useMemo(
-    () => (planId ? { ...settings, cloudModel: modelForPlan(planId, settings.cloudModel) } : settings),
-    [settings, planId],
-  );
+  if (!loaded) return <p className="boot">Opening SwiftCue…</p>;
 
-  if (!loaded) return <p className="boot">Opening your stories…</p>;
-
-  const blank = missingRoutine(routine).length;
-  const confirmed = stories.filter((story) => story.confirmed).length;
   const plan = account.signedIn && account.info ? PLANS[account.info.plan].label : null;
   const serverSummary = describeServer(server.status, {
     aiEnabled: settings.aiEnabled,
@@ -200,11 +175,6 @@ export function App() {
                 <span className="nav-count">{documents.filter((doc) => doc.enabled).length}</span>
               ) : null}
               {id === "history" && sessions.length > 0 ? <span className="nav-count">{sessions.length}</span> : null}
-              {id === "stories" ? (
-                <span className={blank > 0 ? "nav-count warn" : "nav-count"} title={blank > 0 ? `${blank} required answers blank` : undefined}>
-                  {blank > 0 ? `${blank} blank` : confirmed}
-                </span>
-              ) : null}
               <kbd>Ctrl {key}</kbd>
             </button>
           ))}
@@ -229,18 +199,16 @@ export function App() {
           ) : null}
           <ServerIndicator summary={serverSummary} onRetry={() => void server.recheck()} />
           <button type="button" className="mode-card" onClick={() => setPage("settings")}>
-            {settings.mode === "cloud" ? <CloudIcon /> : <ChipIcon />}
+            <CloudIcon />
             <span>
               <strong>
-                {settings.mode === "cloud" ? "Cloud mode" : "Local mode"}
-                {settings.mode === "cloud" && plan ? <span className="plan-badge">{plan}</span> : null}
+                SwiftCue server
+                {plan ? <span className="plan-badge">{plan}</span> : null}
               </strong>
               <span>
-                {settings.mode === "cloud"
-                  ? account.server?.accounts && !account.signedIn
-                    ? "Sign in to use cloud features"
-                    : `Deepgram · ${settings.aiEnabled ? (CLOUD_MODELS.find((m) => m.id === sessionSettings.cloudModel)?.label ?? "Claude") : "AI off"}`
-                  : `Whisper · ${settings.aiEnabled ? `Ollama ${settings.ollamaModel}`.trim() : "AI off"}`}
+                {account.server?.accounts && !account.signedIn
+                  ? "Sign in to get AI answers"
+                  : `Whisper on device · ${settings.aiEnabled ? (serverModel ? `OpenAI ${serverModel}` : "OpenAI") : "AI off"}`}
               </span>
             </span>
           </button>
@@ -249,23 +217,19 @@ export function App() {
 
       <LiveSession
         hidden={page !== "session"}
-        stories={stories}
-        routine={routine}
         documents={documents}
-        settings={sessionSettings}
+        settings={settings}
+        serverModel={serverModel}
         onListening={setListening}
         onOpenSettings={() => setPage("settings")}
         onSettings={updateSettings}
         onSessionSave={saveSession}
       />
-      <section className="page" hidden={page !== "stories"} aria-label="Stories">
-        <StoryBank stories={stories} routine={routine} onChange={setStories} onRoutine={setRoutine} />
-      </section>
       <section className="page" hidden={page !== "documents"} aria-label="Documents">
-        <DocumentsPage documents={documents} stories={stories} routine={routine} onChange={setDocuments} />
+        <DocumentsPage documents={documents} onChange={setDocuments} />
       </section>
       <section className="page" hidden={page !== "history"} aria-label="History">
-        <HistoryPage sessions={sessions} settings={sessionSettings} onChange={saveSession} onDelete={deleteSession} onOpenSettings={() => setPage("settings")} />
+        <HistoryPage sessions={sessions} settings={settings} onChange={saveSession} onDelete={deleteSession} onOpenSettings={() => setPage("settings")} />
       </section>
       <section className="page" hidden={page !== "settings"} aria-label="Settings">
         <SettingsPage
@@ -277,6 +241,7 @@ export function App() {
           update={update}
           serverSummary={serverSummary}
           onServerCheck={() => void server.recheck()}
+          aiModel={serverModel}
         />
       </section>
       <NoticeToast notice={notice} onClose={dismissNotice} />

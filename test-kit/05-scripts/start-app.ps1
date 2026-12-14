@@ -1,5 +1,5 @@
 <#
-  Starts the SwiftCue desktop app with a SEPARATE test profile, so your real stories and
+  Starts the SwiftCue desktop app with a SEPARATE test profile, so your real documents and
   history are never touched. The profile lives in test-kit\profiles\<name>.
     .\start-app.ps1                  reuse the "main" test profile
     .\start-app.ps1 -Fresh           start from an empty profile (previous one is renamed, not deleted)

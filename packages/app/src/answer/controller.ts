@@ -1,4 +1,4 @@
-import { contentTokens, detectQuestion, isFollowUp, matchRoutine, type QuestionKind } from "@swiftcue/engine";
+import { contentTokens, detectQuestion, isCommonQuestion, isFollowUp, type QuestionKind } from "@swiftcue/engine";
 import type { AnswerRequest } from "@swiftcue/shared";
 import type { AnswerProvider } from "./providers";
 
@@ -69,7 +69,8 @@ export class AnswerController {
     const question = text.trim();
     if (!question) return;
     if (!final) {
-      if (!detectQuestion(question).isQuestion || contentTokens(question).length < EARLY_MIN_CONTENT) return;
+      const common = isCommonQuestion(question);
+      if (!common && (!detectQuestion(question).isQuestion || contentTokens(question).length < EARLY_MIN_CONTENT)) return;
       const inFlight = this.earlyStarts > 0 && this.state.early ? this.state.question : null;
       // Keep the early answer while the question is still the same; refresh it when new words change it.
       if (inFlight && sameQuestion(inFlight, question)) return;
@@ -176,12 +177,12 @@ export class AnswerController {
 }
 
 /**
- * Questions worth an answer: real questions, routine prompts, and short follow-ups.
- * The engine's follow-up check is loose on purpose (it only keeps a card in place);
+ * Questions worth an answer: real questions, common prompts ("Tell me about yourself"), and
+ * short follow-ups. The engine's follow-up check is loose on purpose;
  * an answer costs money, so a follow-up must also look like a question.
  */
 export function isAnswerable(text: string): boolean {
-  if (detectQuestion(text).isQuestion || matchRoutine(text) !== null) return true;
+  if (detectQuestion(text).isQuestion || isCommonQuestion(text)) return true;
   return isFollowUp(text) && /(\?\s*$)|^(why|how|what|which|when|where|who|can|could|would|and|so)\b/i.test(text.trim());
 }
 

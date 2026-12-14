@@ -34,6 +34,48 @@ const DESIGN = [
   "how would you build",
 ];
 
+/**
+ * The questions nearly every interview asks. Several are not phrased as questions
+ * ("Tell me about yourself"), so the general detector would miss them.
+ */
+const COMMON = [
+  /tell me about yourself/,
+  /\babout yourself\b/,
+  /introduce yourself/,
+  /walk me through your (background|resume|experience)/,
+  /why (this|the) (role|job|position|company|team)/,
+  /why do you want (this|the|to)/,
+  /why are you interested/,
+  /\bwhy us\b/,
+  /why here/,
+  /why are you leaving/,
+  /why did you leave/,
+  /why are you looking/,
+  /why do you want to leave/,
+  /\bstrengths?\b/,
+  /what are you (best|good) at/,
+  /\bstrongest\b/,
+  /\bweakness(es)?\b/,
+  /area (of|for) improvement/,
+  /what would you improve/,
+  /where do you see yourself/,
+  /in (5|five) years/,
+  /career goals?/,
+  /\bsalary\b/,
+  /\bcompensation\b/,
+  /pay expectations?/,
+  /questions? for (us|me|the team)/,
+  /questions? do you have/,
+  /anything (else )?you want to ask/,
+];
+
+/** A common interview question, such as "Tell me about yourself" or "What is your biggest weakness". */
+export function isCommonQuestion(text: string): boolean {
+  const lower = text.trim().toLowerCase();
+  if (!lower || isSpecificPrompt(lower)) return false;
+  return COMMON.some((pattern) => pattern.test(lower));
+}
+
 const LEADING =
   /^(what|why|how|when|where|who|which|can|could|would|did|do|tell|describe|walk|give|have)\b/i;
 
@@ -68,7 +110,8 @@ function kindOf(lower: string): QuestionKind {
   return "general";
 }
 
-export function isStoryPrompt(text: string): boolean {
+/** Behavioral, coding or design wording: a specific question rather than a common one. */
+export function isSpecificPrompt(text: string): boolean {
   const lower = text.toLowerCase();
   return (
     BEHAVIORAL.some((phrase) => lower.includes(phrase)) ||

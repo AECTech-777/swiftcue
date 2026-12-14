@@ -179,7 +179,7 @@ export class Accounts {
 
   used(userId: string, period = usagePeriod(this.now())): Allowance {
     const rows = this.db.prepare("SELECT kind, units FROM usage WHERE user_id = ? AND period = ?").all(userId, period) as Array<{ kind: UsageKind; units: number }>;
-    const used: Allowance = { answer: 0, solve: 0, sttSeconds: 0 };
+    const used: Allowance = { answer: 0, solve: 0 };
     for (const row of rows) if (row.kind in used) used[row.kind] = row.units;
     return used;
   }
@@ -188,7 +188,7 @@ export class Accounts {
   remaining(user: User, kind: UsageKind): number {
     const allowance = PLANS[user.plan].monthly[kind];
     const left = Math.max(0, allowance - this.used(user.id)[kind]);
-    return left + Math.floor(user.credits / creditsFor(kind, kind === "sttSeconds" ? 60 : 1)) * (kind === "sttSeconds" ? 60 : 1);
+    return left + Math.floor(user.credits / creditsFor(kind, 1));
   }
 
   canUse(user: User, kind: UsageKind, units = 1): boolean {
@@ -256,6 +256,30 @@ export class Accounts {
       allowance: PLANS[fresh.plan].monthly,
       billing,
     };
+  }
+
+  // ---------- Status page ----------
+
+  /** Totals for the status page: how many users, on which plan, with how many credits. */
+  stats(): { users: number; pro: number; credits: number; newLast7Days: number } {
+    const since = this.now() - 7 * 24 * 3600 * 1000;
+    const row = this.db
+      .prepare(
+        "SELECT COUNT(*) AS users, SUM(plan = 'pro') AS pro, COALESCE(SUM(credits), 0) AS credits, SUM(created_at >= ?) AS fresh FROM users",
+      )
+      .get(since) as { users: number; pro: number | null; credits: number; fresh: number | null };
+    return { users: row.users, pro: row.pro ?? 0, credits: row.credits, newLast7Days: row.fresh ?? 0 };
+  }
+
+  /** Email addresses for user ids (the status page's top users). */
+  emails(ids: string[]): Map<string, string> {
+    const out = new Map<string, string>();
+    const statement = this.db.prepare("SELECT email FROM users WHERE id = ?");
+    for (const id of ids) {
+      const row = statement.get(id) as { email: string } | undefined;
+      if (row) out.set(id, row.email);
+    }
+    return out;
   }
 
   // ---------- Internals ----------
