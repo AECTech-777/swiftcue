@@ -63,7 +63,8 @@ export interface OverlayState {
   status: { text: string; tone: "" | "live" | "accent" | "warn" | "danger" };
   /** The question being answered, or "". */
   question: string;
-  answer: { status: string; text: string; early: boolean; error: string; model: string };
+  /** `bridge`: the opening line shown while the answer loads ("" when off). */
+  answer: { status: string; text: string; bridge: string; early: boolean; error: string; model: string };
   solve: { status: string; text: string; error: string; run: number };
   /** Which result is newest, so the overlay can show it first. */
   focus: "answer" | "solve";

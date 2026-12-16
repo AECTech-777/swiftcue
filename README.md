@@ -20,6 +20,7 @@ What leaves the device: the text of each question, the text of your enabled docu
 ### AI answers
 
 - **Grounding.** Answers use only your enabled documents: resume, job description and notes. If they don't cover something, the answer says how to handle it honestly instead of inventing it.
+- **Opening lines.** The moment a question lands, the answer card and the overlay show a short line to start with, such as "Sure, a good example comes to mind." The lines are stored in the app and chosen by the kind of question (behavioral, coding, system design, why this role, strengths, and so on), so they appear with no network wait. The answer is told what was already said and continues from it. A greeting or small talk ("Hi, how are you?") is answered by its line alone, with no request; **Regenerate** asks the AI anyway. Turn them off in **Settings → AI answers**.
 - **Starting early.** An answer starts while the question is still being asked, once it is clearly a question. If later words change the question, it restarts, at most twice. If the finished question matches, the early answer is kept.
 - **Server settings.**
   - Answers use `OPENAI_REASONING_EFFORT` (`low` by default) for fast first words. Solutions and debriefs use `OPENAI_DEEP_EFFORT` (`medium`).
@@ -79,20 +80,22 @@ Without it, builds use a server on the same computer (`http://localhost:8787`). 
 
 Without accounts, the server is for one person: anyone who can reach it uses your API keys. Set `ACCOUNTS_DB` to require sign-in and meter use per plan.
 
+Plans are measured in **live-session time**, not in answers, so a greeting costs no more than a hard question.
+
 | | Free | Pro |
 | --- | --- | --- |
-| AI answers a month | 25 | 500 |
-| Screen solves a month | 5 | 50 |
+| Live-session time a month | 15 minutes | 3 hours |
 
-- **One model for everyone:** the server's `OPENAI_MODEL`. The app shows it on the answer card and in Settings. Speech to text costs nothing: it runs on the device.
-- **Check the margin** against OpenAI's current prices for the model you choose: a Pro user who uses the whole allowance makes 500 answers and 50 solves a month, against $19 less Stripe's fee.
-- **Credits** cover use beyond the plan: 1 per answer, 5 per solve. A pack is 300 credits.
-- Prices and allowances live in [packages/shared/src/account.ts](packages/shared/src/account.ts). The prices shown are placeholders until you create the matching Stripe prices.
+- **What counts:** the time a live session runs, from **Start listening** to **Stop**. Every answer and screen solve inside it is included. Debriefs are free for sessions from the last 7 days. Speech to text runs on the device and costs nothing.
+- **How it's counted:** the app opens a session on the server when listening starts and checks in every 30 seconds. The server charges the time between check-ins, but never more than 90 seconds for one gap, so a laptop that sleeps or an app that crashes isn't charged for the time it was silent.
+- **Answers need a session:** with accounts on, answers and screen solves work only while a session runs. Outside one, the answer card says to start listening. The session page shows the time left, counting down.
+- **When the time runs out:** listening and the transcript keep working; answers and screen solves pause, and the app says how to continue (upgrade, or buy minutes). The month's time resets on the 1st (UTC).
+- **Extra minutes:** a pack adds 60 minutes, used after the month's time; bought time doesn't expire. Credits from before plans moved to time were converted once, at the same value (300 credits = 60 minutes).
+- **One model for everyone:** the server's `OPENAI_MODEL`. The app shows it on the answer card and in Settings.
+- **Check the margin** against OpenAI's current prices for the model you choose: a Pro user who uses all 3 hours might ask 100 to 200 questions and a few screen solves, against $19 less Stripe's fee. The status page shows the real cost per request.
+- Prices and minutes live in [packages/shared/src/account.ts](packages/shared/src/account.ts). The prices shown are placeholders until you create the matching Stripe prices.
 - **Sign-in:** email and password. Passwords are stored as scrypt hashes, and sign-in tokens are stored only as hashes. On Windows, the app keeps its token encrypted with the system's DPAPI.
-- **Metering:**
-  - An AI request counts when its first words arrive, so a cancelled early answer is free.
-  - When the allowance and credits run out, the server answers 402 and the answer card says how to continue.
-- **Payments:** Stripe Checkout for the Pro subscription and credit packs, and Stripe's customer portal to manage or cancel. Webhooks change the plan; each event is applied once. The app opens payment pages in the browser and never sees card details.
+- **Payments:** Stripe Checkout for the Pro subscription and minute packs, and Stripe's customer portal to manage or cancel. Webhooks change the plan; each event is applied once. The app opens payment pages in the browser and never sees card details.
 
 ### Status page
 
@@ -155,7 +158,7 @@ The server reads these settings:
 | `SWIFTCUE_CLIENT_KEY` | none | Without accounts: makes clients send `Authorization: Bearer <key>`. |
 | `ACCOUNTS_DB` | none | SQLite file, e.g. `data/swiftcue.db`. Turns on sign-in and plans. |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | none | Turn on payments (with accounts). Use test-mode keys (`sk_test_…`) until launch. |
-| `STRIPE_PRICE_PRO`, `STRIPE_PRICE_CREDITS` | none | Stripe price ids: the monthly Pro subscription, and the one-time credit pack. |
+| `STRIPE_PRICE_PRO`, `STRIPE_PRICE_CREDITS` | none | Stripe price ids: the monthly Pro subscription, and the one-time pack of 60 extra minutes. |
 | `PUBLIC_URL` | `http://localhost:8787` | Where Stripe sends people back to. Point the Stripe webhook at `PUBLIC_URL/v1/billing/webhook`. |
 | `CRASH_DIR` | `data/crashes` | Where crash reports are saved; `off` turns the endpoints off. |
 | `ADMIN_TOKEN` | none | Turns on the status page at `/admin`, and is its sign-in. Use 32 or more random characters. |

@@ -1,12 +1,4 @@
-import {
-  creditsFor,
-  PLANS,
-  usagePeriod,
-  type AccountInfo,
-  type Allowance,
-  type PlanId,
-  type UsageKind,
-} from "@swiftcue/shared";
+import { PLANS, SESSION_BEAT_MS, usagePeriod, type AccountInfo, type PlanId } from "@swiftcue/shared";
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -21,11 +13,22 @@ const KEY_LENGTH = 64;
 /** Sign-in tokens last 30 days from their last use. */
 const TOKEN_TTL_MS = 30 * 24 * 3600 * 1000;
 
+/**
+ * Session time. The app beats every SESSION_BEAT_MS while a session runs, and each beat charges
+ * the time since the last one, up to MAX_GAP_MS: a laptop that slept, or an app that crashed,
+ * isn't charged for the hours it was silent. A session that hasn't beaten within MAX_GAP_MS is
+ * paused: AI requests need a beat first.
+ */
+export const MAX_GAP_MS = 3 * SESSION_BEAT_MS;
+/** Credits bought before plans moved to time were worth one answer each: 12 seconds of a 60-minute, 300-credit pack. */
+const LEGACY_CREDIT_SECONDS = 12;
+
 export interface User {
   id: string;
   email: string;
   plan: PlanId;
-  credits: number;
+  /** Bought session time left, in seconds. */
+  extraSeconds: number;
   stripeCustomer: string | null;
   subscriptionStatus: string | null;
 }
@@ -35,7 +38,7 @@ interface UserRow {
   email: string;
   password: string;
   plan: string;
-  credits: number;
+  extra_seconds: number;
   stripe_customer: string | null;
   subscription_status: string | null;
 }
@@ -49,14 +52,14 @@ export class AccountError extends Error {
   }
 }
 
+export type SessionCheck = "live" | "none" | "paused" | "no_time";
+
 /**
- * Users, sign-in tokens and monthly usage, in SQLite (node:sqlite, no extra dependency).
- * Passwords are scrypt hashes; tokens are stored only as SHA-256 hashes.
+ * Users, sign-in tokens, session time and live sessions, in SQLite (node:sqlite, no extra
+ * dependency). Passwords are scrypt hashes; tokens are stored only as SHA-256 hashes.
  */
 export class Accounts {
   private db: DatabaseSync;
-  /** Units held by requests in flight, by "userId:kind". In memory: this server is one process. */
-  private pending = new Map<string, number>();
 
   constructor(
     file: string,
@@ -89,7 +92,32 @@ export class Accounts {
         PRIMARY KEY (user_id, period, kind)
       );
       CREATE TABLE IF NOT EXISTS stripe_events (id TEXT PRIMARY KEY, received_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        started_at INTEGER NOT NULL,
+        last_beat INTEGER NOT NULL,
+        ended_at INTEGER,
+        charged_ms INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id, started_at);
     `);
+    this.migrate();
+  }
+
+  /** Plans moved from answer counts to session time: credits become extra seconds once. */
+  private migrate() {
+    const columns = this.db.prepare("PRAGMA table_info(users)").all() as Array<{ name: string }>;
+    if (columns.some((column) => column.name === "extra_seconds")) return;
+    this.db.exec("BEGIN");
+    try {
+      this.db.exec("ALTER TABLE users ADD COLUMN extra_seconds INTEGER NOT NULL DEFAULT 0");
+      this.db.prepare("UPDATE users SET extra_seconds = credits * ?, credits = 0").run(LEGACY_CREDIT_SECONDS);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   close() {
@@ -161,8 +189,9 @@ export class Accounts {
     this.db.prepare("UPDATE users SET stripe_customer = ? WHERE id = ?").run(customer, userId);
   }
 
-  addCredits(userId: string, credits: number) {
-    this.db.prepare("UPDATE users SET credits = credits + ? WHERE id = ?").run(Math.max(0, Math.floor(credits)), userId);
+  /** Adds bought session time. */
+  addSeconds(userId: string, seconds: number) {
+    this.db.prepare("UPDATE users SET extra_seconds = extra_seconds + ? WHERE id = ?").run(Math.max(0, Math.floor(seconds)), userId);
   }
 
   /** Records a Stripe event id; false if it was seen before (webhooks can repeat). */
@@ -175,73 +204,92 @@ export class Accounts {
     }
   }
 
-  // ---------- Usage ----------
+  // ---------- Session time ----------
 
-  used(userId: string, period = usagePeriod(this.now())): Allowance {
-    const rows = this.db.prepare("SELECT kind, units FROM usage WHERE user_id = ? AND period = ?").all(userId, period) as Array<{ kind: UsageKind; units: number }>;
-    const used: Allowance = { answer: 0, solve: 0 };
-    for (const row of rows) if (row.kind in used) used[row.kind] = row.units;
-    return used;
+  /** Session seconds used in a month (this month by default). */
+  usedSeconds(userId: string, period = usagePeriod(this.now())): number {
+    const row = this.db.prepare("SELECT units FROM usage WHERE user_id = ? AND period = ? AND kind = 'seconds'").get(userId, period) as { units: number } | undefined;
+    return row?.units ?? 0;
   }
 
-  /** How much of `kind` the user can still use this month, counting credits. */
-  remaining(user: User, kind: UsageKind): number {
-    const allowance = PLANS[user.plan].monthly[kind];
-    const left = Math.max(0, allowance - this.used(user.id)[kind]);
-    return left + Math.floor(user.credits / creditsFor(kind, 1));
+  /** Session time left: the rest of this month's minutes, then bought time. */
+  remainingSeconds(user: User): number {
+    const fresh = this.user(user.id) ?? user;
+    const monthly = PLANS[fresh.plan].monthlyMinutes * 60;
+    return Math.max(0, monthly - this.usedSeconds(fresh.id)) + fresh.extraSeconds;
   }
 
-  canUse(user: User, kind: UsageKind, units = 1): boolean {
-    return this.remaining(user, kind) >= units;
-  }
-
-  /**
-   * Holds one unit of `kind` for a request that has started but not yet counted (it counts at its
-   * first words). Without this, several requests started together would all pass the check and
-   * then all count, past the limit. Returns a release function (safe to call twice), or null when
-   * nothing is left once other in-flight requests are counted.
-   */
-  reserve(user: User, kind: UsageKind): (() => void) | null {
-    const key = `${user.id}:${kind}`;
-    const held = this.pending.get(key) ?? 0;
-    if (this.remaining(this.user(user.id) ?? user, kind) < held + 1) return null;
-    this.pending.set(key, held + 1);
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      const left = (this.pending.get(key) ?? 1) - 1;
-      if (left > 0) this.pending.set(key, left);
-      else this.pending.delete(key);
-    };
-  }
-
-  /**
-   * Counts use: from the monthly allowance first, then from credits.
-   * Returns false (and records what it could) when both run out mid-way.
-   */
-  record(userId: string, kind: UsageKind, units: number): boolean {
+  /** Charges session time: the month's minutes first, then bought time. Never more than is left. */
+  charge(userId: string, seconds: number) {
     const user = this.user(userId);
-    if (!user || units <= 0) return Boolean(user);
+    const want = Math.floor(seconds);
+    if (!user || want <= 0) return;
     const period = usagePeriod(this.now());
-    const before = this.used(userId, period)[kind];
-    const allowance = PLANS[user.plan].monthly[kind];
-    const fromAllowance = Math.max(0, Math.min(units, allowance - before));
-    const overflow = units - fromAllowance;
-    const cost = overflow > 0 ? creditsFor(kind, overflow) : 0;
-    const paid = Math.min(cost, user.credits);
+    const monthlyLeft = Math.max(0, PLANS[user.plan].monthlyMinutes * 60 - this.usedSeconds(userId, period));
+    const fromMonth = Math.min(want, monthlyLeft);
+    const fromExtra = Math.min(want - fromMonth, user.extraSeconds);
+    if (fromMonth + fromExtra <= 0) return;
     this.db.exec("BEGIN");
     try {
       this.db
-        .prepare("INSERT INTO usage (user_id, period, kind, units) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, period, kind) DO UPDATE SET units = units + excluded.units")
-        .run(userId, period, kind, Math.round(units));
-      if (paid > 0) this.db.prepare("UPDATE users SET credits = MAX(0, credits - ?) WHERE id = ?").run(paid, userId);
+        .prepare("INSERT INTO usage (user_id, period, kind, units) VALUES (?, ?, 'seconds', ?) ON CONFLICT (user_id, period, kind) DO UPDATE SET units = units + excluded.units")
+        .run(userId, period, fromMonth + fromExtra);
+      if (fromExtra > 0) this.db.prepare("UPDATE users SET extra_seconds = MAX(0, extra_seconds - ?) WHERE id = ?").run(fromExtra, userId);
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     }
-    return paid >= cost;
+  }
+
+  // ---------- Live sessions ----------
+
+  /** Opens a live session. Null when no time is left. */
+  startSession(user: User): string | null {
+    if (this.remainingSeconds(user) <= 0) return null;
+    const id = randomUUID();
+    const now = this.now();
+    this.db.prepare("INSERT INTO sessions (id, user_id, started_at, last_beat) VALUES (?, ?, ?, ?)").run(id, user.id, now, now);
+    return id;
+  }
+
+  /**
+   * Charges the time since the session's last beat (at most MAX_GAP_MS) and marks it alive.
+   * `end` closes it. Returns the time left, or null for a session that isn't this user's or has ended.
+   */
+  beat(user: User, sessionId: string, end = false): number | null {
+    const row = this.session(user.id, sessionId);
+    if (!row || row.ended_at !== null) return null;
+    const now = this.now();
+    const gap = Math.max(0, Math.min(now - row.last_beat, MAX_GAP_MS));
+    const before = this.remainingSeconds(user);
+    // Whole seconds are charged; the rest carries to the next beat, so nothing is rounded away.
+    const seconds = Math.floor(gap / 1000);
+    this.charge(user.id, seconds);
+    const charged = Math.min(seconds, before) * 1000;
+    this.db
+      .prepare("UPDATE sessions SET last_beat = ?, charged_ms = charged_ms + ?, ended_at = ? WHERE id = ?")
+      .run(now - (gap - seconds * 1000), charged, end ? now : null, sessionId);
+    return this.remainingSeconds(user);
+  }
+
+  /** Whether an AI request may run in this session now. */
+  checkSession(user: User, sessionId: string): SessionCheck {
+    const row = sessionId ? this.session(user.id, sessionId) : undefined;
+    if (!row || row.ended_at !== null) return "none";
+    if (this.now() - row.last_beat > MAX_GAP_MS) return "paused";
+    return this.remainingSeconds(user) > 0 ? "live" : "no_time";
+  }
+
+  /** True when the user started a session within `withinMs` (debriefs are for recent sessions). */
+  hadSessionSince(userId: string, withinMs: number): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM sessions WHERE user_id = ? AND started_at >= ? LIMIT 1").get(userId, this.now() - withinMs));
+  }
+
+  private session(userId: string, sessionId: string) {
+    return this.db.prepare("SELECT last_beat, ended_at FROM sessions WHERE id = ? AND user_id = ?").get(sessionId, userId) as
+      | { last_beat: number; ended_at: number | null }
+      | undefined;
   }
 
   info(user: User, billing: boolean): AccountInfo {
@@ -250,25 +298,36 @@ export class Accounts {
       email: fresh.email,
       plan: fresh.plan,
       subscriptionStatus: fresh.subscriptionStatus,
-      credits: fresh.credits,
       period: usagePeriod(this.now()),
-      used: this.used(fresh.id),
-      allowance: PLANS[fresh.plan].monthly,
+      usedSeconds: this.usedSeconds(fresh.id),
+      allowanceSeconds: PLANS[fresh.plan].monthlyMinutes * 60,
+      extraSeconds: fresh.extraSeconds,
+      remainingSeconds: this.remainingSeconds(fresh),
       billing,
     };
   }
 
   // ---------- Status page ----------
 
-  /** Totals for the status page: how many users, on which plan, with how many credits. */
-  stats(): { users: number; pro: number; credits: number; newLast7Days: number } {
-    const since = this.now() - 7 * 24 * 3600 * 1000;
+  /** Totals for the status page: users, plans, bought time, and this month's session time. */
+  stats(): { users: number; pro: number; extraSeconds: number; newLast7Days: number; monthSeconds: number; sessionsToday: number } {
+    const now = this.now();
+    const since = now - 7 * 24 * 3600 * 1000;
     const row = this.db
       .prepare(
-        "SELECT COUNT(*) AS users, SUM(plan = 'pro') AS pro, COALESCE(SUM(credits), 0) AS credits, SUM(created_at >= ?) AS fresh FROM users",
+        "SELECT COUNT(*) AS users, SUM(plan = 'pro') AS pro, COALESCE(SUM(extra_seconds), 0) AS extra, SUM(created_at >= ?) AS fresh FROM users",
       )
-      .get(since) as { users: number; pro: number | null; credits: number; fresh: number | null };
-    return { users: row.users, pro: row.pro ?? 0, credits: row.credits, newLast7Days: row.fresh ?? 0 };
+      .get(since) as { users: number; pro: number | null; extra: number; fresh: number | null };
+    const month = this.db.prepare("SELECT COALESCE(SUM(units), 0) AS seconds FROM usage WHERE period = ? AND kind = 'seconds'").get(usagePeriod(now)) as { seconds: number };
+    const today = this.db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE started_at >= ?").get(now - (now % 86_400_000)) as { n: number };
+    return {
+      users: row.users,
+      pro: row.pro ?? 0,
+      extraSeconds: row.extra,
+      newLast7Days: row.fresh ?? 0,
+      monthSeconds: month.seconds,
+      sessionsToday: today.n,
+    };
   }
 
   /** Email addresses for user ids (the status page's top users). */
@@ -300,7 +359,7 @@ function toUser(row: UserRow): User {
     id: row.id,
     email: row.email,
     plan: row.plan === "pro" ? "pro" : "free",
-    credits: row.credits,
+    extraSeconds: row.extra_seconds ?? 0,
     stripeCustomer: row.stripe_customer,
     subscriptionStatus: row.subscription_status,
   };

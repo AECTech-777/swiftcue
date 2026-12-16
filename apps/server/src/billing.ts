@@ -1,11 +1,11 @@
-import { CREDIT_PACK, type CheckoutProduct } from "@swiftcue/shared";
+import { TIME_PACK, type CheckoutProduct } from "@swiftcue/shared";
 import Stripe from "stripe";
 import type { Accounts, User } from "./accounts";
 
 export interface BillingConfig {
   secretKey: string;
   webhookSecret: string;
-  /** Stripe price ids: the Pro subscription, and the credit pack (a one-time payment). */
+  /** Stripe price ids: the Pro subscription, and the pack of extra minutes (a one-time payment, STRIPE_PRICE_CREDITS). */
   pricePro: string;
   priceCredits: string;
   /** Where Stripe sends people back to, e.g. https://api.example.com. */
@@ -15,8 +15,8 @@ export interface BillingConfig {
 }
 
 /**
- * Payments through Stripe: hosted Checkout for the Pro subscription and credit packs,
- * the customer portal to manage or cancel, and webhooks that change plans and credits.
+ * Payments through Stripe: hosted Checkout for the Pro subscription and packs of extra minutes,
+ * the customer portal to manage or cancel, and webhooks that change plans and add time.
  * The app never sees card details or Stripe keys.
  */
 export class Billing {
@@ -55,7 +55,7 @@ export class Billing {
             mode: "payment",
             ...(user.stripeCustomer ? {} : { customer_creation: "always" as const }),
             line_items: [{ price: this.config.priceCredits, quantity: 1 }],
-            metadata: { kind: "credits", credits: String(CREDIT_PACK.credits), user: user.id },
+            metadata: { kind: "time", seconds: String(TIME_PACK.minutes * 60), user: user.id },
           });
     if (!session.url) throw new Error("Stripe returned no checkout link.");
     return session.url;
@@ -86,9 +86,9 @@ export class Billing {
         const customer = typeof session.customer === "string" ? session.customer : (session.customer?.id ?? null);
         if (session.mode === "subscription") {
           this.accounts.setSubscription(userId, customer, "active");
-        } else if (session.mode === "payment" && session.metadata?.kind === "credits" && session.payment_status === "paid") {
+        } else if (session.mode === "payment" && session.metadata?.kind === "time" && session.payment_status === "paid") {
           if (customer) this.accounts.setCustomer(userId, customer);
-          this.accounts.addCredits(userId, Number(session.metadata.credits) || CREDIT_PACK.credits);
+          this.accounts.addSeconds(userId, Number(session.metadata.seconds) || TIME_PACK.minutes * 60);
         }
         return { type: event.type, applied: true };
       }
@@ -112,7 +112,7 @@ export class Billing {
 export function billingPage(done: boolean): string {
   const title = done ? "Thank you" : "Payment cancelled";
   const body = done
-    ? "Your payment went through. Go back to SwiftCue: your plan and credits update within a few seconds."
+    ? "Your payment went through. Go back to SwiftCue: your plan and minutes update within a few seconds."
     : "Nothing was charged. You can close this tab and go back to SwiftCue.";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SwiftCue · ${title}</title>
 <style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 "Segoe UI",system-ui,sans-serif;background:#f6f7f9;color:#15171c}

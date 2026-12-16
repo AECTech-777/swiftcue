@@ -1,10 +1,11 @@
-import { CREDIT_PACK, PLANS, type Allowance } from "@swiftcue/shared";
+import { PLANS, TIME_PACK } from "@swiftcue/shared";
 import { useState, type FormEvent } from "react";
 import type { Account } from "../account/useAccount";
 import { usePlatform, type UpdateStatus } from "../platform";
 import { AlertIcon, CheckIcon, DownloadIcon, ResetIcon, ShieldIcon, UserIcon } from "../ui/icons";
 import { Segmented, Switch } from "../ui/Switch";
 import type { AppSettings } from "./model";
+import { formatSessionTime } from "../account/time";
 
 /** Sign-in, plan, usage and payments for the SwiftCue server . */
 export function AccountSettings({ account }: { account: Account }) {
@@ -77,7 +78,7 @@ export function AccountSettings({ account }: { account: Account }) {
           <p className="muted" style={{ margin: 0 }}>
             {mode === "signIn"
               ? "This server needs a SwiftCue account for AI answers and screen solves."
-              : `Free includes ${PLANS.free.monthly.answer} AI answers, ${PLANS.free.monthly.solve} screen solves a month. Speech-to-text runs on your device and is free.`}
+              : `Free includes ${PLANS.free.monthlyMinutes} minutes of live sessions a month, with every answer and screen solve in them. Speech-to-text runs on your device and is free.`}
           </p>
           <label className="field">
             <span>Email</span>
@@ -134,7 +135,7 @@ export function AccountSettings({ account }: { account: Account }) {
             {info.plan === "pro"
               ? `Pro · ${plan.price}${info.subscriptionStatus && info.subscriptionStatus !== "active" ? ` · ${info.subscriptionStatus.replace("_", " ")}` : ""}`
               : "Free plan"}
-            {info.credits ? ` · ${info.credits} credits` : ""}
+            {info.extraSeconds > 0 ? ` · ${formatSessionTime(info.extraSeconds)} bought time` : ""}
           </span>
         </div>
         <div className="control">
@@ -144,10 +145,12 @@ export function AccountSettings({ account }: { account: Account }) {
         </div>
       </div>
       <div className="usage" data-testid="account-usage">
-        <Usage label="AI answers" used={info.used.answer} allowance={info.allowance.answer} />
-        <Usage label="Screen solves" used={info.used.solve} allowance={info.allowance.solve} />
-        <p className="faint">
-          Usage for {new Date(`${info.period}-01T00:00:00Z`).toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: "UTC" })}. Credits cover use beyond the plan: 1 per answer, 5 per solve.
+        <Usage label="Session time" used={info.usedSeconds} allowance={info.allowanceSeconds} />
+        <p className="faint" data-testid="account-time-left">
+          {formatSessionTime(info.remainingSeconds)} left for{" "}
+          {new Date(`${info.period}-01T00:00:00Z`).toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: "UTC" })}. Time counts
+          while a live session runs, from Start listening to Stop, and every answer and screen solve in it is included. The month's time resets on
+          the 1st; bought time is used after it and doesn't expire.
         </p>
       </div>
       {info.billing ? (
@@ -157,7 +160,7 @@ export function AccountSettings({ account }: { account: Account }) {
             <span>
               {info.plan === "pro"
                 ? "Change your card, see invoices, or cancel on Stripe's secure page."
-                : `Pro: ${PLANS.pro.monthly.answer.toLocaleString()} answers, ${PLANS.pro.monthly.solve} solves a month for ${PLANS.pro.price}. Or ${CREDIT_PACK.credits} credits for ${CREDIT_PACK.price}.`}{" "}
+                : `Pro: ${PLANS.pro.monthlyMinutes / 60} hours of live sessions a month for ${PLANS.pro.price}. Or ${TIME_PACK.minutes} extra minutes for ${TIME_PACK.price}.`}{" "}
               Payment opens in your browser.
             </span>
           </div>
@@ -171,8 +174,8 @@ export function AccountSettings({ account }: { account: Account }) {
                 Upgrade to Pro
               </button>
             )}
-            <button type="button" className="btn" onClick={() => void account.checkout("credits")} disabled={account.busy}>
-              Buy {CREDIT_PACK.credits} credits
+            <button type="button" className="btn" onClick={() => void account.checkout("time")} disabled={account.busy}>
+              Buy {TIME_PACK.minutes} minutes
             </button>
           </div>
         </div>
@@ -189,7 +192,8 @@ export function AccountSettings({ account }: { account: Account }) {
   );
 }
 
-function Usage({ label, used, allowance, unit = "" }: { label: string; used: number; allowance: Allowance[keyof Allowance]; unit?: string }) {
+/** Seconds used of the month's seconds. */
+function Usage({ label, used, allowance }: { label: string; used: number; allowance: number }) {
   const share = allowance > 0 ? Math.min(1, used / allowance) : 1;
   return (
     <div className="usage-row">
@@ -198,7 +202,7 @@ function Usage({ label, used, allowance, unit = "" }: { label: string; used: num
         <i style={{ width: `${Math.round(share * 100)}%` }} className={share >= 1 ? "full" : share > 0.8 ? "high" : ""} />
       </span>
       <span className="faint">
-        {used.toLocaleString()} / {allowance.toLocaleString()} {unit}
+        {formatSessionTime(used)} / {formatSessionTime(allowance)}
       </span>
     </div>
   );

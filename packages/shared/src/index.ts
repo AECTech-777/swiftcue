@@ -23,8 +23,10 @@ export interface ApiError {
     | "rate_limited"
     | "upstream"
     | "bad_request"
-    /** The plan's monthly allowance and the credits are used up. */
+    /** The month's session time and any bought time are used up. */
     | "limit_reached"
+    /** With accounts, answers and screen solves need a running live session. */
+    | "no_session"
     /** The server reached its monthly OpenAI spending limit (set on its status page). */
     | "spend_limit"
     | "email_taken"

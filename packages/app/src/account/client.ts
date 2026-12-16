@@ -1,4 +1,4 @@
-import type { AccountInfo, ApiError, AuthResponse, CheckoutProduct, HealthResponse, UrlResponse } from "@swiftcue/shared";
+import type { AccountInfo, ApiError, AuthResponse, CheckoutProduct, HealthResponse, SessionResponse, UrlResponse } from "@swiftcue/shared";
 import { authHeaders } from "./auth";
 
 /** A failed server call, with the server's error code when it sent one. */
@@ -40,4 +40,6 @@ export const accountApi = {
   checkout: (serverUrl: string, product: CheckoutProduct) =>
     call<UrlResponse>(serverUrl, "/v1/billing/checkout", { method: "POST", body: JSON.stringify({ product }) }),
   portal: (serverUrl: string) => call<UrlResponse>(serverUrl, "/v1/billing/portal", { method: "POST", body: "{}" }),
+  session: (serverUrl: string, action: "start" | "beat" | "stop", id = "", keepalive = false) =>
+    call<SessionResponse>(serverUrl, `/v1/session/${action}`, { method: "POST", body: JSON.stringify(action === "start" ? {} : { id }), keepalive }),
 };

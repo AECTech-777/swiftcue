@@ -1,10 +1,15 @@
-import { contentTokens, detectQuestion, isCommonQuestion, isFollowUp, type QuestionKind } from "@swiftcue/engine";
+import { bridgeCategory, contentTokens, detectQuestion, isCommonQuestion, isFollowUp, pickBridge, type QuestionKind } from "@swiftcue/engine";
 import type { AnswerRequest } from "@swiftcue/shared";
 import type { AnswerProvider } from "./providers";
 
 export interface AnswerState {
   status: "idle" | "waiting" | "streaming" | "done" | "error";
   question: string;
+  /**
+   * An opening line stored in the app, shown the moment the question lands, before the answer's
+   * first words arrive. The answer continues from it. Empty when opening lines are off.
+   */
+  bridge: string;
   text: string;
   /** Started from the question while it was still being asked. */
   early: boolean;
@@ -18,6 +23,7 @@ export interface AnswerState {
 export const IDLE_ANSWER: AnswerState = {
   status: "idle",
   question: "",
+  bridge: "",
   text: "",
   early: false,
   ttftMs: null,
@@ -35,6 +41,9 @@ const EARLY_MIN_CONTENT = 3;
 const SAME_QUESTION = 0.7;
 /** At most this many early restarts per utterance, so a long question can't run up the bill. */
 const EARLY_RESTARTS = 2;
+
+/** Questions whose opening line is the whole reply. */
+const SOCIAL = new Set(["greeting", "small_talk"]);
 
 interface Run {
   id: number;
@@ -56,12 +65,16 @@ export class AnswerController {
   private nextId = 1;
   /** Early starts made for the utterance in progress. */
   private earlyStarts = 0;
+  /** Opening lines shown so far, so they rotate. */
+  private bridges = 0;
 
   constructor(
     private readonly provider: () => AnswerProvider | null,
-    private readonly request: (question: string, kind: QuestionKind) => AnswerRequest,
+    private readonly request: (question: string, kind: QuestionKind, opener: string) => AnswerRequest,
     private readonly onChange: (state: AnswerState) => void,
     private readonly now: () => number = () => performance.now(),
+    /** Whether to show an opening line while the answer loads (a setting). */
+    private readonly bridgesOn: () => boolean = () => true,
   ) {}
 
   /** Words heard from the interviewer. */
@@ -76,9 +89,10 @@ export class AnswerController {
       if (inFlight && sameQuestion(inFlight, question)) return;
       if (this.earlyStarts > EARLY_RESTARTS) return;
       this.earlyStarts += 1;
-      this.start(question, true);
+      this.start(question, true, this.earlyStarts > 1);
       return;
     }
+    const continuing = this.earlyStarts > 0;
     this.earlyStarts = 0;
     // The early answer may already be finished by the time the question is: keep it either way.
     const early = this.state.early && this.state.status !== "error" && this.state.status !== "idle" ? this.state.question : null;
@@ -87,7 +101,7 @@ export class AnswerController {
       this.set({ ...this.state, question, early: true });
       return;
     }
-    this.start(question, false);
+    this.start(question, false, continuing);
   }
 
   /** A typed question, or "Regenerate". */
@@ -96,8 +110,11 @@ export class AnswerController {
     if (question.trim()) this.start(question.trim(), false);
   }
 
+  /** Asks again. A greeting answered by its opening line alone goes to the AI this time. */
   regenerate(): void {
-    if (this.state.question) this.ask(this.state.question);
+    if (!this.state.question) return;
+    this.earlyStarts = 0;
+    this.start(this.state.question, false, false, true);
   }
 
   stop(): void {
@@ -117,7 +134,8 @@ export class AnswerController {
     return this.state;
   }
 
-  private start(question: string, early: boolean): void {
+  /** `continuing`: the same spoken question as the answer on screen, restarted as more words arrived. */
+  private start(question: string, early: boolean, continuing = false, forceAi = false): void {
     const provider = this.provider();
     this.cancel();
     if (!provider) {
@@ -128,12 +146,19 @@ export class AnswerController {
     this.run = run;
     const started = this.now();
     const live = () => this.run?.id === run.id;
-    this.set({ ...IDLE_ANSWER, status: "waiting", question, early });
-
     const kind = detectQuestion(question).kind;
+    const bridge = this.bridgeFor(question, kind, continuing);
+    // A greeting or small talk needs nothing more than its opening line: no request, no wait.
+    if (bridge && !forceAi && SOCIAL.has(bridgeCategory(question, kind))) {
+      this.run = null;
+      this.set({ ...IDLE_ANSWER, status: "done", question, bridge, early, ttftMs: 0, stopReason: "opening_line" });
+      return;
+    }
+    this.set({ ...IDLE_ANSWER, status: "waiting", question, bridge, early });
+
     void provider
       .stream(
-        this.request(question, kind),
+        this.request(question, kind, bridge),
         {
           onDelta: (delta) => {
             if (!live()) return;
@@ -163,6 +188,18 @@ export class AnswerController {
           this.set({ ...this.state, status: "error", error: error instanceof Error ? error.message : "The answer failed." });
         },
       );
+  }
+
+  /**
+   * The opening line for a new answer. A restart of the same question (an early answer refreshed
+   * by later words, the finished question, or Regenerate) keeps the line already on screen, since
+   * the candidate may have started saying it.
+   */
+  private bridgeFor(question: string, kind: QuestionKind, continuing: boolean): string {
+    if (!this.bridgesOn()) return "";
+    const previous = this.state;
+    if (previous.bridge && (continuing || previous.question === question)) return previous.bridge;
+    return pickBridge(question, kind, this.bridges++).text;
   }
 
   private cancel(): void {

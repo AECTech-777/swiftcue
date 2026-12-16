@@ -15,7 +15,9 @@ import { ScreenCard } from "../solve/ScreenCard";
 import { useSolver } from "../solve/useSolver";
 import type { TranscriptEvent } from "../transcribe/types";
 import { AlertIcon, ChipIcon, LayersIcon, LiveIcon, MicIcon, ResetIcon, ReturnIcon, SpeakerIcon, StopIcon } from "../ui/icons";
+import { formatSessionTime } from "../account/time";
 import { useAudioSession, type AudioSessionState } from "./useAudioSession";
+import { secondsLeft, useSessionClock, type SessionClock } from "./useSessionClock";
 
 interface Line {
   id: string;
@@ -86,6 +88,8 @@ export function LiveSession({
 
   const { state, start, stop } = useAudioSession(settings, onTranscript);
   const active = state.phase !== "idle" && state.phase !== "error";
+  // Plans are measured in live-session time: the clock runs on the server while listening.
+  const sessionClock = useSessionClock(active, settings.serverUrl, settings.aiEnabled);
   const solver = useSolver(settings);
   const [overlayStatus, setOverlayStatus] = useState<OverlayStatus | null>(null);
 
@@ -228,6 +232,7 @@ export function LiveSession({
         </div>
         <div className="page-actions">
           <StatusPill state={state} snap={snap} />
+          <TimeLeft clock={sessionClock} />
           {active ? <AudioChips state={state} /> : null}
           <button type="button" className="btn ghost" onClick={clear} title="Clear the answer, solution and transcript">
             <ResetIcon />
@@ -265,6 +270,18 @@ export function LiveSession({
           <div className="notice error" role="alert" style={{ marginBottom: 16 }} data-testid="session-error">
             <AlertIcon />
             <span className="grow">{state.error}</span>
+            <button type="button" className="btn sm" onClick={onOpenSettings}>
+              Settings
+            </button>
+          </div>
+        ) : null}
+        {sessionClock.status === "no_time" ? (
+          <div className="notice warn" role="alert" style={{ marginBottom: 16 }} data-testid="session-no-time">
+            <AlertIcon />
+            <span className="grow">
+              This month's session time is used up. Listening and the transcript keep working; answers and screen solves are paused until
+              you upgrade or buy more minutes.
+            </span>
             <button type="button" className="btn sm" onClick={onOpenSettings}>
               Settings
             </button>
@@ -422,7 +439,7 @@ function overlayStateOf(
     listening: audio.phase !== "idle" && audio.phase !== "error",
     status: statusOf(audio, snap),
     question: answer.question || snap.question?.text || "",
-    answer: { status: answer.status, text: answer.text, early: answer.early, error: answer.error, model: answer.model },
+    answer: { status: answer.status, text: answer.text, bridge: answer.bridge, early: answer.early, error: answer.error, model: answer.model },
     solve: { status: solve.status, text: solve.text, error: solve.error, run: solve.run },
     focus,
     aiEnabled: settings.aiEnabled,
@@ -434,6 +451,29 @@ function StatusPill({ state, snap }: { state: AudioSessionState; snap: Snapshot 
   const timer = useTimer(state.startedAt);
   const status = statusOf(state, snap);
   return <Pill tone={status.tone} text={status.text} timer={state.phase === "live" ? timer : undefined} />;
+}
+
+/** Session time left, counting down while a metered session runs. */
+function TimeLeft({ clock }: { clock: SessionClock }) {
+  const [now, setNow] = useState(Date.now());
+  const running = clock.status === "running" && clock.metered;
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  if (!clock.metered || (clock.status !== "running" && clock.status !== "no_time")) return null;
+  const left = secondsLeft(clock, Math.max(now, clock.syncedAt)) ?? 0;
+  const low = left <= 120;
+  return (
+    <span
+      className={`pill ${left <= 0 ? "danger" : low ? "warn" : ""}`}
+      title="Session time left this month. It counts while you listen, not per answer."
+      data-testid="time-left"
+    >
+      {left <= 0 ? "No time left" : `${formatSessionTime(left)} left`}
+    </span>
+  );
 }
 
 function Pill({ tone, text, timer }: { tone: string; text: string; timer?: string }) {

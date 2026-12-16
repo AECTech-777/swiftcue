@@ -614,6 +614,8 @@ kbd {
 .solve-read pre { margin: 6px 0 0; padding: 10px 12px; max-height: 200px; overflow: auto; font-family: var(--font-mono); font-size: var(--fs-xs); white-space: pre-wrap; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-sm); }
 .answer-question { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; padding: 12px 16px 0; font-family: var(--font-display); font-size: var(--fs-lg); font-weight: 600; line-height: 1.35; }
 .answer-question .grow { flex: 1; min-width: 12ch; }
+.answer-bridge { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; font-size: var(--fs-lg); font-weight: 500; line-height: 1.4; }
+.answer-bridge .grow { flex: 1; min-width: 12ch; }
 .answer-text { font-size: var(--fs-lg); line-height: 1.55; display: flex; flex-direction: column; gap: 8px; }
 .answer-text > p:first-child { font-family: var(--font-display); font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
 .answer-text ul, .answer-text ol { display: flex; flex-direction: column; gap: 4px; padding-left: 20px; }
@@ -759,6 +761,7 @@ body.overlay-body { background: var(--bg); }
 .ov-body .answer-text > p:first-child { font-size: var(--fs-lg); }
 .ov-body .faint { font-size: var(--fs-sm); margin: 0; }
 .ov-error { margin: 0; color: var(--danger); font-size: var(--fs-sm); }
+.ov-bridge { margin: 0 0 8px; font-size: var(--fs-lg); font-weight: 500; color: var(--accent); }
 .ov-foot { display: flex; align-items: center; gap: 10px; height: 36px; flex: none; padding: 0 6px 0 12px; border-top: 1px solid var(--border); background: var(--sidebar); font-size: var(--fs-xs); }
 .ov-protect { display: inline-flex; align-items: center; gap: 5px; color: var(--text-3); flex: 1; white-space: nowrap; overflow: hidden; }
 .ov-protect svg { width: 13px; height: 13px; flex: none; }

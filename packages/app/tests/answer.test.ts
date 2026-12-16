@@ -14,10 +14,10 @@ import { cleanText, guessKind, readDocuments, type ContextDocument } from "../sr
 
 /** A provider the test drives by hand. */
 class FakeProvider implements AnswerProvider {
-  calls: Array<{ question: string; signal: AbortSignal; handlers: AnswerHandlers; finish: () => void }> = [];
+  calls: Array<{ question: string; request: AnswerRequest; signal: AbortSignal; handlers: AnswerHandlers; finish: () => void }> = [];
   stream(request: AnswerRequest, handlers: AnswerHandlers, signal: AbortSignal): Promise<void> {
     return new Promise((resolve) => {
-      this.calls.push({ question: request.question, signal, handlers, finish: resolve });
+      this.calls.push({ question: request.question, request, signal, handlers, finish: resolve });
     });
   }
   solve(): Promise<void> {
@@ -28,14 +28,15 @@ class FakeProvider implements AnswerProvider {
   }
 }
 
-function controller(provider: AnswerProvider | null = new FakeProvider()) {
+function controller(provider: AnswerProvider | null = new FakeProvider(), bridges = true) {
   const states: AnswerState[] = [];
   let clock = 0;
   const c = new AnswerController(
     () => provider,
-    (question, kind) => ({ profile: { documents: [] }, question, questionKind: kind, recent: [] }),
+    (question, kind, opener) => ({ profile: { documents: [] }, question, questionKind: kind, recent: [], ...(opener ? { opener } : {}) }),
     (state) => states.push(state),
     () => clock,
+    () => bridges,
   );
   return { c, states, provider: provider as unknown as FakeProvider, tick: (ms: number) => (clock += ms) };
 }
@@ -225,4 +226,45 @@ test("answers: app -> SwiftCue server -> OpenAI (official SDK) -> streamed text;
     new ServerAnswers("http://127.0.0.1:9").stream({} as AnswerRequest, { onDelta: () => undefined, onDone: () => undefined }, new AbortController().signal),
     /could not be reached/,
   );
+});
+
+test("an opening line shows at once, is sent with the request, and stays through restarts of the same question", async () => {
+  const { c, provider, states } = controller();
+  c.ask("Tell me about a time you disagreed with your manager.");
+  const waiting = states.at(-1)!;
+  assert.equal(waiting.status, "waiting");
+  assert.ok(waiting.bridge.length > 0, "the line is there before any network reply");
+  assert.equal(provider.calls[0]!.request.opener, waiting.bridge, "the server is told what was already said");
+  c.regenerate();
+  assert.equal(c.snapshot().bridge, waiting.bridge, "Regenerate keeps the line the candidate may be saying");
+
+  c.heard("Can you implement a function that reverses a linked list?", false);
+  assert.equal(c.snapshot().early, true, "started early");
+  const early = c.snapshot().bridge;
+  assert.notEqual(early, waiting.bridge, "a new question gets its own line");
+  c.heard("Can you implement a function that reverses a linked list in place and explain the complexity?", true);
+  assert.equal(c.snapshot().bridge, early, "the finished question keeps the line shown while it was asked");
+
+  c.ask("Tell me about a time you missed a deadline.");
+  assert.notEqual(c.snapshot().bridge, waiting.bridge, "two behavioral questions in a row open differently");
+});
+
+test("with opening lines off, nothing is shown or sent", () => {
+  const { c, provider } = controller(new FakeProvider(), false);
+  c.ask("Hello, how are you?");
+  assert.equal(c.snapshot().bridge, "");
+  assert.equal(provider.calls[0]!.request.opener, undefined);
+});
+
+test("a greeting is answered by its opening line alone, with no request; Regenerate still asks the AI", () => {
+  const { c, provider } = controller();
+  c.ask("Hello, nice to meet you.");
+  const state = c.snapshot();
+  assert.equal(state.status, "done");
+  assert.equal(state.stopReason, "opening_line");
+  assert.ok(state.bridge.length > 0);
+  assert.equal(provider.calls.length, 0, "no network wait at all");
+  c.regenerate();
+  assert.equal(provider.calls.length, 1);
+  assert.equal(provider.calls[0]!.request.opener, state.bridge);
 });

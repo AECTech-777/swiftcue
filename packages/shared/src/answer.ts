@@ -30,6 +30,11 @@ export interface AnswerRequest {
   questionKind: "behavioral" | "coding" | "system_design" | "general";
   /** The last few transcript lines, oldest first, for follow-ups. */
   recent: TranscriptTurn[];
+  /**
+   * The opening line the app already showed while this answer loaded (stored in the app). The
+   * answer continues from it instead of opening a second time.
+   */
+  opener?: string;
 }
 
 /** Server-sent events from POST /v1/answer, /v1/solve and /v1/report, one JSON object per `data:` line. */
@@ -53,6 +58,7 @@ export const LIMITS = {
   documentChars: 120_000,
   profileChars: 400_000,
   questionChars: 2_000,
+  openerChars: 200,
   recentTurns: 12,
 };
 
@@ -87,7 +93,7 @@ export function buildProfileBlock(profile: AnswerProfile): string {
 }
 
 /** The per-question part of the prompt. */
-export function buildQuestionMessage(request: Pick<AnswerRequest, "question" | "questionKind" | "recent">): string {
+export function buildQuestionMessage(request: Pick<AnswerRequest, "question" | "questionKind" | "recent" | "opener">): string {
   const parts: string[] = [];
   if (request.recent.length) {
     const turns = request.recent
@@ -96,7 +102,13 @@ export function buildQuestionMessage(request: Pick<AnswerRequest, "question" | "
     parts.push(`<recent_transcript>\n${turns.join("\n")}\n</recent_transcript>`);
   }
   parts.push(`<question kind="${request.questionKind}">\n${fenceText(request.question.trim())}\n</question>`);
-  parts.push("Write the answer.");
+  const opener = request.opener?.trim();
+  if (opener) {
+    parts.push(`<already_said>\n${fenceText(opener)}\n</already_said>`);
+    parts.push("The candidate has already said the line in <already_said> to open the answer. Write only what comes next: do not repeat it, say it again in other words, or open again. Start with the substance. If that line already answers a greeting or small talk, add one short friendly line at most.");
+  } else {
+    parts.push("Write the answer.");
+  }
   return parts.join("\n\n");
 }
 

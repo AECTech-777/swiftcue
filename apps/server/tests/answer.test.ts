@@ -104,6 +104,25 @@ test("the instructions are byte-identical across questions, so OpenAI's prompt c
   }
 });
 
+test("the opening line the app showed goes with the question, so the answer continues from it", async () => {
+  const openai = await startMockOpenAI();
+  try {
+    await withServer({ openaiBaseUrl: openai.baseUrl }, async (url) => {
+      await readEvents(await post(url, request({ question: "Tell me about a time you failed.", opener: "Sure, a good example comes to mind." })));
+      assert.equal((await post(url, request({ opener: "x".repeat(201) }))).status, 400, "a long opener is refused");
+      await readEvents(await post(url, request({ question: "Tell me about a time you failed." })));
+    });
+    const [withOpener, without] = openai.requests;
+    const input = String(withOpener!.body.input);
+    assert.match(input, /<already_said>\nSure, a good example comes to mind\.\n<\/already_said>/);
+    assert.match(input, /do not repeat it, say it again in other words/);
+    assert.doesNotMatch(String(without!.body.input), /already_said/);
+    assert.equal(withOpener!.body.instructions, without!.body.instructions, "the cached instructions don't change");
+  } finally {
+    await openai.close();
+  }
+});
+
 test("reasoning effort comes from the environment, and 'off' sends none (for models without reasoning)", async () => {
   assert.equal(readEffort(undefined, "low"), "low");
   assert.equal(readEffort("HIGH", "low"), "high");

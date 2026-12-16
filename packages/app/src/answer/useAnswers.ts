@@ -23,11 +23,13 @@ export function useAnswers(inputs: Inputs) {
   if (!controller.current) {
     controller.current = new AnswerController(
       () => providerFor(latest.current.settings),
-      (question, kind) => {
+      (question, kind, opener) => {
         const { documents, recent } = latest.current;
-        return { profile: buildProfile(documents), question, questionKind: kind, recent: recent() };
+        return { profile: buildProfile(documents), question, questionKind: kind, recent: recent(), ...(opener ? { opener } : {}) };
       },
       setState,
+      undefined,
+      () => latest.current.settings.openingLines,
     );
   }
 

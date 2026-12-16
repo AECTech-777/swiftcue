@@ -177,6 +177,8 @@ Still to do, because each needs an outside account or a purchase:
 - **Stories removed:** the Stories page, the cue card, routine answers and "Do not claim" are gone. The answer card shows the question it heard and the answer.
 - **History:** a question that settles in two parts (Whisper's first segment, then the whole question) is kept once.
 - **Status page:** `/admin`, behind `ADMIN_TOKEN`, shows estimated OpenAI spend and its patterns (daily by type, by hour, per request type, per user), the server's state and the latest requests (metadata only). A monthly spending limit, $10 by default and set on the page, stops OpenAI calls when reached.
+- **Opening lines:** a short line stored in the app, chosen by the kind of question, shows the moment a question lands; the answer continues from it. Greetings and small talk are answered by the line alone, with no request.
+- **Plans by time:** Free 15 minutes and Pro 3 hours of live sessions a month, instead of answer counts. The server meters sessions with a 30-second heartbeat (at most 90 seconds charged per gap); answers and solves need a running session. Credit packs became packs of 60 minutes, and old credits were converted.
 
 ## Decisions
 
@@ -187,4 +189,4 @@ Still to do, because each needs an outside account or a purchase:
 | OCR | **Decided (Phase 6):** Tesseract (tesseract.js) on the device, for images, scanned PDFs and screen captures. |
 | Server hosting | Any Node host. Fly.io or Render keeps latency low. |
 | Auth | **Decided:** email and password accounts on the server (Phase 5). A server without `ACCOUNTS_DB` stays single-user. |
-| Billing | **Decided:** Stripe Checkout and the customer portal; Free, Pro and credit packs |
+| Billing | **Decided:** Stripe Checkout and the customer portal; Free (15 min a month), Pro (3 h a month) and 60-minute packs, measured in live-session time |

@@ -27,6 +27,8 @@ export interface AppSettings {
   micDeviceId: string;
   /** Generate AI answers to interviewer questions (through the SwiftCue server). */
   aiEnabled: boolean;
+  /** Show an opening line, stored in the app, the moment a question lands, while the answer loads. */
+  openingLines: boolean;
   /** Language for screen-solver code; "auto" matches the screenshot. */
   codeLanguage: string;
   /** Desktop: keep SwiftCue's windows out of screen capture and screen sharing. */
@@ -48,6 +50,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   captureMic: true,
   micDeviceId: "",
   aiEnabled: true,
+  openingLines: true,
   codeLanguage: "auto",
   hideFromCapture: true,
   overlayOpacity: 0.95,
@@ -70,6 +73,7 @@ export function readSettings(raw: unknown, builtInServer: string = LEGACY_SERVER
     captureMic: typeof v.captureMic === "boolean" ? v.captureMic : d.captureMic,
     micDeviceId: typeof v.micDeviceId === "string" ? v.micDeviceId : d.micDeviceId,
     aiEnabled: typeof v.aiEnabled === "boolean" ? v.aiEnabled : d.aiEnabled,
+    openingLines: typeof v.openingLines === "boolean" ? v.openingLines : d.openingLines,
     codeLanguage:
       v.codeLanguage === "auto" || (CODE_LANGUAGES as readonly unknown[]).includes(v.codeLanguage) ? (v.codeLanguage as string) : d.codeLanguage,
     hideFromCapture: typeof v.hideFromCapture === "boolean" ? v.hideFromCapture : d.hideFromCapture,

@@ -40,7 +40,8 @@ export function AnswerCard({
         <span className="spacer" />
         <span className="faint answer-meta" data-testid="answer-status">
           {state.status === "waiting" ? "Thinking…" : null}
-          {state.status === "streaming" || state.status === "done" ? (
+          {state.stopReason === "opening_line" ? "Instant reply" : null}
+          {(state.status === "streaming" || state.status === "done") && state.stopReason !== "opening_line" ? (
             state.ttftMs !== null ? (
               <span data-testid="answer-ttft">First words in {(state.ttftMs / 1000).toFixed(1)} s</span>
             ) : null
@@ -99,6 +100,12 @@ export function AnswerCard({
             <button type="button" className="btn sm" onClick={onOpenSettings}>
               Settings
             </button>
+          </p>
+        ) : null}
+        {state.bridge && state.status !== "idle" && state.status !== "error" ? (
+          <p className="answer-bridge" data-testid="answer-bridge" title="An opening line to say while the answer loads">
+            <span className="tag accent">{state.stopReason === "opening_line" ? "Say" : "Start with"}</span>
+            <span className="grow">{state.bridge}</span>
           </p>
         ) : null}
         {state.status === "waiting" ? (

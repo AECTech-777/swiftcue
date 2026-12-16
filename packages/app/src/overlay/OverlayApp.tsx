@@ -151,10 +151,21 @@ export function OverlayApp({ bridge }: { bridge: OverlayBridge }) {
         {tab === "answer" ? (
           state.answer.error ? (
             <p className="ov-error">{state.answer.error}</p>
-          ) : state.answer.text ? (
-            <div className="answer-text" data-testid="ov-answer">
-              <Markdown text={state.answer.text} />
-            </div>
+          ) : state.answer.text || state.answer.bridge ? (
+            <>
+              {state.answer.bridge ? (
+                <p className="ov-bridge" data-testid="ov-bridge">
+                  {state.answer.bridge}
+                </p>
+              ) : null}
+              {state.answer.text ? (
+                <div className="answer-text" data-testid="ov-answer">
+                  <Markdown text={state.answer.text} />
+                </div>
+              ) : answerBusy ? (
+                <p className="faint">Writing the answer…</p>
+              ) : null}
+            </>
           ) : (
             <p className="faint">
               {!state.aiEnabled

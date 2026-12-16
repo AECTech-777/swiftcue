@@ -487,7 +487,13 @@ async function uiScenario() {
     await askTyped(page, "Can you debug this retry algorithm and explain its complexity?");
     const asked = await page.waitFor(`/retry algorithm/.test(${heardQuestion} ?? '') && ${answerDone}`, 10_000);
     record("ui: a typed question is shown on the answer card and answered", asked);
+    const bridge = await page.eval<string>(`document.querySelector('[data-testid=answer-bridge]')?.innerText ?? ''`);
+    record("ui: an opening line for a coding question shows above the answer", /Start with/i.test(bridge) && /(problem|approach|inputs)/i.test(bridge), bridge.replace(/\s+/g, " "));
     await page.screenshot("9-typed-question");
+    const calls = server.openai.requests.length;
+    await askTyped(page, "Hi, how are you?");
+    const greeted = await page.waitFor(`/Instant reply/.test(document.querySelector('[data-testid=answer-status]')?.textContent ?? '') && /^Say/i.test(document.querySelector('[data-testid=answer-bridge]')?.innerText ?? '')`, 3000);
+    record("ui: a greeting is answered at once by its opening line, with no request", greeted && server.openai.requests.length === calls, await page.eval<string>(`document.querySelector('[data-testid=answer-bridge]')?.innerText ?? ''`));
   } finally {
     page.close();
     await quit(proc);
@@ -824,8 +830,9 @@ async function accountScenario() {
     },
   });
   const app = server.app;
-  const seed = { settings: { serverUrl: server.url, interviewerSource: "system" }, documents: [RESUME_DOC] };
-  let run = await launch(seed, 9349, { fakeMic: false });
+  // The spoken question plays when listening starts: plans are measured in live-session time.
+  const seed = { settings: { serverUrl: server.url, localModel: "tiny.en", interviewerSource: "microphone" }, documents: [RESUME_DOC] };
+  let run = await launch(seed, 9349);
   try {
     let { page } = run;
     await askTyped(page, "Why do you want to work here?");
@@ -845,16 +852,29 @@ async function accountScenario() {
     const stored = fs.readFileSync(path.join(run.userData, "account.json"), "utf8");
     record("account: the sign-in token is stored encrypted (Windows DPAPI), not in plain text", /"encrypted"/.test(stored) && !stored.includes("e2e@example.com"));
 
+    const freeTime = await page.waitFor(`/Session time\\s*0 s \\/ 15 min/.test(document.querySelector('[data-testid=account-usage]')?.innerText ?? '')`, 5000);
+    record("account: Free shows 15 minutes of session time a month", freeTime, await page.eval<string>(`(document.querySelector('[data-testid=account-usage]')?.innerText ?? '').split('\\n').slice(0, 2).join(' ')`));
+
     await goTo(page, "1");
     await page.click("Regenerate");
-    const answered = await page.waitFor(`${answerDone} && /work here/.test(${answerText} ?? '')`, 10_000);
-    record("account: signed in, the AI answer works", answered);
+    const needsSession = await page.waitFor(`/Start listening to start a session/.test(document.querySelector('[data-testid=answer-error]')?.textContent ?? '')`, 8000);
+    record("account: outside a live session, answers wait and the card says to start listening", needsSession, await page.eval<string>(`document.querySelector('[data-testid=answer-error]')?.textContent ?? ''`));
+
+    await page.click("Start listening");
+    const listening = await page.waitFor(`document.querySelector('[data-testid=chip-room]')`, 240_000);
+    const clock = await page.waitFor(`/^1[45] min left$/.test(document.querySelector('[data-testid=time-left]')?.textContent ?? '')`, 10_000);
+    record("account: listening starts the session clock, and the time left shows", listening && clock, await page.eval<string>(`document.querySelector('[data-testid=time-left]')?.textContent ?? ''`));
+    const answered = await page.waitFor(`${answerDone} && /I held the release/.test(${answerText} ?? '')`, 60_000);
+    record("account: in a live session, the AI answer works", answered);
     const model = await page.eval<string>(`document.querySelector('[data-testid=answer-model]')?.textContent ?? ''`);
     record("account: the answer card names the server's model", model === MODEL, model);
+    await sleep(2000);
+    await page.click("Stop listening");
+    await sleep(800);
     await goTo(page, "4");
     await page.click("Refresh");
-    const used = await page.waitFor(`/AI answers\\s*1 \\/ 25/.test(document.querySelector('[data-testid=account-usage]')?.innerText ?? '')`, 5000);
-    record("account: usage counts the answer against the Free plan", used, await page.eval<string>(`(document.querySelector('[data-testid=account-usage]')?.innerText ?? '').split('\\n').slice(0, 2).join(' ')`));
+    const used = await page.waitFor(`/Session time\\s*\\d+ (s|min) \\/ 15 min/.test(document.querySelector('[data-testid=account-usage]')?.innerText ?? '') && !/Session time\\s*0 s/.test(document.querySelector('[data-testid=account-usage]')?.innerText ?? '')`, 5000);
+    record("account: the session's time counts against Free, not the answers in it", used, await page.eval<string>(`(document.querySelector('[data-testid=account-usage]')?.innerText ?? '').split('\\n').slice(0, 2).join(' ')`));
     const usage = await page.eval<string>(`document.querySelector('[data-testid=account-usage]')?.innerText ?? ''`);
     record("account: usage has no transcription minutes (speech to text runs on the device)", !/transcri/i.test(usage));
 
@@ -873,13 +893,13 @@ async function accountScenario() {
       body: payload,
     });
     await page.click("Refresh");
-    const pro = await page.waitFor(`document.querySelector('[data-testid=account-plan]')?.textContent === 'Pro' && /\\/ 500\\b/.test(document.querySelector('[data-testid=account-usage]')?.innerText ?? '')`, 5000);
-    record("account: after Stripe's webhook the plan shows Pro, with Pro allowances", pro);
+    const pro = await page.waitFor(`document.querySelector('[data-testid=account-plan]')?.textContent === 'Pro' && /\\/ 3 h 00 min/.test(document.querySelector('[data-testid=account-usage]')?.innerText ?? '')`, 5000);
+    record("account: after Stripe's webhook the plan shows Pro, with 3 hours a month", pro);
     await page.screenshot("18-account-pro");
 
     // Signed in survives a restart (the encrypted token is read back).
     await closeApp(page, run.proc);
-    run = await launch(seed, 9349, { fakeMic: false, keepData: true });
+    run = await launch(seed, 9349, { keepData: true });
     page = run.page;
     await goTo(page, "4");
     const remembered = await page.waitFor(`document.querySelector('[data-testid=account-email]')?.textContent === 'e2e@example.com'`, 8000);
@@ -889,13 +909,23 @@ async function accountScenario() {
       remembered ? "" : `${await page.eval<string>(`(document.querySelector('[aria-label=Account]')?.innerText ?? 'no account card').slice(0, 160)`)} | account.json: ${fs.existsSync(path.join(run.userData, "account.json"))}`,
     );
 
-    // Out of answers: the app says why and what to do.
+    // Out of time: the app says why and what to do.
     app.services.accounts!.setSubscription(user.id, "cus_e2e", "canceled");
-    app.services.accounts!.record(user.id, "answer", 1000);
+    app.services.accounts!.charge(user.id, 100_000);
     await goTo(page, "1");
+    await page.click("Start listening");
+    const noTime = await page.waitFor(`document.querySelector('[data-testid=session-no-time]') && document.querySelector('[data-testid=time-left]')?.textContent === 'No time left'`, 240_000);
+    if (!noTime) await page.screenshot("19-account-no-time-debug");
+    record(
+      "account: with no time left, listening still works and a notice says answers are paused",
+      noTime,
+      noTime ? "" : await page.eval<string>(`[document.querySelector('[data-testid=status]')?.textContent, document.querySelector('[data-testid=time-left]')?.textContent, document.querySelector('[data-testid=session-error]')?.textContent, document.querySelector('section.page:not([hidden])')?.getAttribute('aria-label')].join(' | ')`),
+    );
     await askTyped(page, "What is your greatest strength?");
-    const limit = await page.waitFor(`/used this month's AI answers. Upgrade to Pro or buy credits/.test(document.querySelector('[data-testid=answer-error]')?.textContent ?? '')`, 8000);
+    const limit = await page.waitFor(`/used this month's session time. Upgrade to Pro or buy more minutes/.test(document.querySelector('[data-testid=answer-error]')?.textContent ?? '')`, 8000);
     record("account: at the plan limit, the answer card explains how to continue", limit, await page.eval<string>(`document.querySelector('[data-testid=answer-error]')?.textContent ?? ''`));
+    await page.screenshot("19-account-no-time");
+    await page.click("Stop listening");
 
     // Crash reports: off by default; once on, errors reach the server.
     const crashDir = path.join(dataDir, "crashes");

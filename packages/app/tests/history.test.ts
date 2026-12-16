@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 import { createApp, configFromEnv } from "../../../apps/server/src/app.ts";
 import { startMockOpenAI } from "../../../apps/server/tests/mockOpenAI.ts";
-import { setAuthToken } from "../src/account/auth.ts";
+import { setAuthToken, setSessionId } from "../src/account/auth.ts";
 import { accountApi, ServerError } from "../src/account/client.ts";
 import { ServerAnswers } from "../src/answer/providers.ts";
 import { coachingOf, coachingText, isEmpty, MAX_SESSIONS, newSession, readSessions, revisesQuestion, sessionMarkdown, sessionTitle, upsertSession } from "../src/history/model.ts";
@@ -74,7 +74,7 @@ test("history: a fuller version of the last question revises it; a new question 
   assert.ok(revisesQuestion({ question: "Why?", at: 1000 }, "Why?", 90_000));
 });
 
-test("account: sign up from the app, then every AI request carries the token", async () => {
+test("account: sign up from the app, then every AI request carries the token and the live session", async () => {
   const openai = await startMockOpenAI({ answer: () => "Because I build billing systems." });
   const app = createApp({ ...configFromEnv({}), log: null, crashDir: null, accountsDb: ":memory:", openaiApiKey: openai.apiKey, openaiBaseUrl: openai.baseUrl });
   const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
@@ -90,10 +90,16 @@ test("account: sign up from the app, then every AI request carries the token", a
     const { token, account } = await accountApi.signUp(url, "app@example.com", "a good password");
     assert.equal(account.plan, "free");
     setAuthToken(token);
+    await assert.rejects(new ServerAnswers(url).stream(request, handlers, new AbortController().signal), /Start listening to start a session/);
+    const session = await accountApi.session(url, "start");
+    assert.deepEqual([session.metered, session.remainingSeconds], [true, 15 * 60]);
+    setSessionId(session.id);
     let text = "";
     await new ServerAnswers(url).stream(request, { ...handlers, onDelta: (d) => (text += d) }, new AbortController().signal);
     assert.equal(text, "Because I build billing systems.");
-    assert.equal((await accountApi.account(url)).used.answer, 1);
+    assert.equal((await accountApi.session(url, "stop", session.id)).remainingSeconds, 15 * 60, "no time has passed");
+    setSessionId("");
+    assert.equal((await accountApi.account(url)).usedSeconds, 0, "an answer costs no time of its own");
 
     await assert.rejects(
       accountApi.signIn(url, "app@example.com", "wrong password"),
@@ -103,6 +109,7 @@ test("account: sign up from the app, then every AI request carries the token", a
     await assert.rejects(accountApi.account(url), (error: unknown) => error instanceof ServerError && error.code === "unauthorized");
   } finally {
     setAuthToken("");
+    setSessionId("");
     server.close();
     app.services.accounts?.close();
     await openai.close();

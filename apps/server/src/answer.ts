@@ -47,7 +47,9 @@ export function parseAnswerRequest(raw: unknown): AnswerRequest | string {
   const profile = parseProfile(body.profile);
   if (typeof profile === "string") return profile;
   const recent = Array.isArray(body.recent) ? body.recent.filter(isTurn).slice(-LIMITS.recentTurns) : [];
-  return { question: body.question, questionKind: kind, profile, recent };
+  if (body.opener !== undefined && (typeof body.opener !== "string" || body.opener.length > LIMITS.openerChars)) return "The opening line is not valid.";
+  const opener = typeof body.opener === "string" && body.opener.trim() ? body.opener.trim() : undefined;
+  return { question: body.question, questionKind: kind, profile, recent, ...(opener ? { opener } : {}) };
 }
 
 function parseProfile(raw: unknown): AnswerProfile | string {

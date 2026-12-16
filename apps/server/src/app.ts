@@ -1,11 +1,11 @@
-import { createHash } from "node:crypto";
-import { type ApiError, type AuthResponse, type HealthResponse, type UsageKind } from "@swiftcue/shared";
+import { createHash, randomUUID } from "node:crypto";
+import { SESSION_HEADER, type ApiError, type AuthResponse, type HealthResponse, type SessionResponse } from "@swiftcue/shared";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { AccountError, Accounts, type User } from "./accounts";
 import { mountAdmin } from "./admin";
-import { createAi, DEFAULT_OPENAI_MODEL, readEffort, type AiConfig, type Metering } from "./ai";
+import { createAi, DEFAULT_OPENAI_MODEL, readEffort, type AiConfig } from "./ai";
 import { parseAnswerRequest, streamAnswer } from "./answer";
 import { Billing, billingPage, type BillingConfig } from "./billing";
 import { CrashStore, parseErrorReport } from "./crash";
@@ -109,6 +109,9 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
   };
 }
 
+/** A debrief can be written for a session up to a week old. */
+const DEBRIEF_WINDOW_MS = 7 * 24 * 3600 * 1000;
+
 /** New accounts per address per day, unless SIGNUPS_PER_IP_PER_DAY says otherwise. Leaves room for a shared office or campus network. */
 const DEFAULT_SIGNUPS_PER_DAY = 5;
 
@@ -116,6 +119,8 @@ export function createApp(config: ServerConfig, version = SERVER_VERSION) {
   const app = new Hono();
   const answerLimiter = limiter(config.answerRateLimitPerMinute);
   const authLimiter = limiter(10);
+  /** Session start, beat and stop: a beat every 30 s, with room for retries and several devices. */
+  const sessionLimiter = limiter(30);
   const signups = windowCounter(config.signupsPerIpPerDay ?? DEFAULT_SIGNUPS_PER_DAY, 24 * 3600 * 1000);
   const crashLimiter = limiter(10);
   const ai = createAi({
@@ -160,7 +165,7 @@ export function createApp(config: ServerConfig, version = SERVER_VERSION) {
     cors({
       origin: (origin) => (config.allowedOrigins.includes(origin) ? origin : null),
       allowMethods: ["GET", "POST"],
-      allowHeaders: ["Authorization", "Content-Type"],
+      allowHeaders: ["Authorization", "Content-Type", SESSION_HEADER],
       maxAge: 600,
     }),
   );
@@ -182,9 +187,8 @@ export function createApp(config: ServerConfig, version = SERVER_VERSION) {
     return { user: null };
   }
 
-  function limitReached(c: Context, kind: UsageKind) {
-    const what = kind === "answer" ? "AI answers" : "screen solves";
-    return fail(c, 402, "limit_reached", `You've used this month's ${what}. Upgrade to Pro or buy credits in Settings.`);
+  function limitReached(c: Context) {
+    return fail(c, 402, "limit_reached", "You've used this month's session time. Upgrade to Pro or buy more minutes in Settings.");
   }
 
   // ---------- Status ----------
@@ -249,7 +253,7 @@ export function createApp(config: ServerConfig, version = SERVER_VERSION) {
     const who = caller(c);
     if (who instanceof Response) return who;
     const body = (await c.req.json().catch(() => null)) as { product?: unknown } | null;
-    if (body?.product !== "pro" && body?.product !== "credits") return fail(c, 400, "bad_request", "Unknown product.");
+    if (body?.product !== "pro" && body?.product !== "time") return fail(c, 400, "bad_request", "Unknown product.");
     if (body.product === "pro" && who.user!.plan === "pro") return fail(c, 400, "bad_request", "You are already on Pro. Manage it from Settings.");
     try {
       return c.json({ url: await billing.checkout(who.user!, body.product) });
@@ -284,10 +288,44 @@ export function createApp(config: ServerConfig, version = SERVER_VERSION) {
   app.get("/billing/done", (c) => c.html(billingPage(true)));
   app.get("/billing/cancelled", (c) => c.html(billingPage(false)));
 
+  // ---------- Live sessions (session time is what plans measure) ----------
+
+  /** Start, beat and stop share their checks. Without accounts nothing is counted. */
+  async function sessionRoute(c: Context, action: "start" | "beat" | "stop") {
+    const who = caller(c);
+    if (who instanceof Response) return who;
+    if (!sessionLimiter(ipOf(c))) return fail(c, 429, "rate_limited", "Too many requests. Wait a minute and try again.");
+    c.header("Cache-Control", "no-store");
+    const user = who.user;
+    if (!user || !accounts) {
+      const body: SessionResponse = { id: action === "start" ? randomUUID() : "", metered: false, remainingSeconds: null };
+      return c.json(body);
+    }
+    if (action === "start") {
+      const id = accounts.startSession(user);
+      if (!id) return limitReached(c);
+      const body: SessionResponse = { id, metered: true, remainingSeconds: accounts.remainingSeconds(user) };
+      return c.json(body);
+    }
+    const id = String(((await c.req.json().catch(() => null)) as { id?: unknown } | null)?.id ?? "");
+    const remaining = accounts.beat(user, id, action === "stop");
+    if (remaining === null) return fail(c, 409, "no_session", "That session has ended. Start listening again to start a new one.");
+    const body: SessionResponse = { id, metered: true, remainingSeconds: remaining };
+    return c.json(body);
+  }
+
+  app.post("/v1/session/start", bodyLimit({ maxSize: 1024 }), (c) => sessionRoute(c, "start"));
+  app.post("/v1/session/beat", bodyLimit({ maxSize: 1024 }), (c) => sessionRoute(c, "beat"));
+  app.post("/v1/session/stop", bodyLimit({ maxSize: 1024 }), (c) => sessionRoute(c, "stop"));
+
   // ---------- AI: answers, screen solves, reports ----------
 
-  /** Shared checks for the AI routes. Returns the request and its metering, or a response. */
-  async function aiRoute<T>(c: Context, kind: UsageKind, requestKind: RequestKind, parse: (raw: unknown) => T | string) {
+  /**
+   * Shared checks for the AI routes. Returns the request, or a response. With accounts, answers
+   * and solves need a running live session with time left (its time is what the plan counts);
+   * a debrief needs a session in the last week.
+   */
+  async function aiRoute<T>(c: Context, requestKind: RequestKind, parse: (raw: unknown) => T | string) {
     const who = caller(c);
     if (who instanceof Response) return who;
     if (!answerLimiter(ipOf(c))) return fail(c, 429, "rate_limited", "Too many requests. Wait a minute and try again.");
@@ -299,34 +337,43 @@ export function createApp(config: ServerConfig, version = SERVER_VERSION) {
     }
     const user = who.user;
     if (!user || !accounts) return { ai: tracked(ai, requestKind, null), request, cacheKey: null, metering: null };
-    // Hold a unit now, so requests started together can't all pass the check;
-    // it is counted when the first words arrive, and freed if none do.
-    const release = accounts.reserve(user, kind);
-    if (!release) return limitReached(c, kind);
-    const metering: Metering = {
-      onText: () => {
-        accounts.record(user.id, kind, 1);
-        release();
-      },
-      onEnd: release,
-    };
-    return { ai: tracked(ai, requestKind, user.id), request, cacheKey: cacheKeyFor(user.id), metering };
+    if (requestKind === "report") {
+      if (!accounts.hadSessionSince(user.id, DEBRIEF_WINDOW_MS)) {
+        return fail(c, 409, "no_session", "Debriefs are for sessions from the last 7 days. Run a live session first.");
+      }
+    } else {
+      // Out of time is the reason that matters, whether or not a session could start.
+      if (accounts.remainingSeconds(user) <= 0) return limitReached(c);
+      const check = accounts.checkSession(user, c.req.header(SESSION_HEADER) ?? "");
+      if (check === "no_time") return limitReached(c);
+      if (check !== "live") {
+        return fail(
+          c,
+          409,
+          "no_session",
+          check === "paused"
+            ? "Your session lost touch with the server. It resumes on its own within 30 seconds, or stop and start listening again."
+            : "Start listening to start a session. With an account, answers and screen solves work while a session runs, and its time counts toward your plan.",
+        );
+      }
+    }
+    return { ai: tracked(ai, requestKind, user.id), request, cacheKey: cacheKeyFor(user.id), metering: null };
   }
 
   app.post("/v1/answer", bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => fail(c, 400, "bad_request", "The request is too large.") }), async (c) => {
-    const route = await aiRoute(c, "answer", "answer", parseAnswerRequest);
+    const route = await aiRoute(c, "answer", parseAnswerRequest);
     if (route instanceof Response) return route;
     return streamAnswer(c, route.ai, route.request, route.cacheKey, log, route.metering);
   });
 
   app.post("/v1/solve", bodyLimit({ maxSize: 256 * 1024, onError: (c) => fail(c, 400, "bad_request", "The screenshot text is too large.") }), async (c) => {
-    const route = await aiRoute(c, "solve", "solve", parseSolveRequest);
+    const route = await aiRoute(c, "solve", parseSolveRequest);
     if (route instanceof Response) return route;
     return streamSolve(c, route.ai, route.request, route.cacheKey, log, route.metering);
   });
 
   app.post("/v1/report", bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => fail(c, 400, "bad_request", "The session is too large.") }), async (c) => {
-    const route = await aiRoute(c, "answer", "report", parseReportRequest);
+    const route = await aiRoute(c, "report", parseReportRequest);
     if (route instanceof Response) return route;
     return streamReport(c, route.ai, route.request, route.cacheKey, log, route.metering);
   });

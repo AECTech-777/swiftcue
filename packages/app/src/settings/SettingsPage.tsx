@@ -157,6 +157,15 @@ export function SettingsPage({
             </div>
             <div className="setting-row">
               <div className="label">
+                <strong>Opening lines</strong>
+                <span>The moment a question lands, shows a short line to start with, such as "Sure, a good example comes to mind." It is stored in SwiftCue, so it appears with no wait, and the answer continues from it.</span>
+              </div>
+              <div className="control">
+                <Switch label="Show opening lines" checked={settings.openingLines} onChange={(openingLines) => onChange({ openingLines })} />
+              </div>
+            </div>
+            <div className="setting-row">
+              <div className="label">
                 <strong>Model</strong>
                 <span data-testid="model-note">
                   {aiModel ? `OpenAI ${aiModel}, chosen on the server (OPENAI_MODEL).` : "The OpenAI model is chosen on the server (OPENAI_MODEL)."}

@@ -161,6 +161,11 @@ export function usd(value: number): string {
   return `$${Math.round(value).toLocaleString("en-US")}`;
 }
 const int = (n: number) => Math.round(n).toLocaleString("en-US");
+/** Seconds as "3 h 05 min" or "12 min". */
+const minutes = (seconds: number) => {
+  const total = Math.round(seconds / 60);
+  return total >= 60 ? `${Math.floor(total / 60)} h ${String(total % 60).padStart(2, "0")} min` : `${total} min`;
+};
 const ms = (n: number | null) => (n === null || n === undefined ? "–" : n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${Math.round(n)} ms`);
 const when = (t: number) => new Date(t).toISOString().replace("T", " ").slice(0, 16) + " UTC";
 const ago = (t: number | null, now: number) => {
@@ -326,7 +331,7 @@ ${server.lastError ? `<dt>Last error</dt><dd>${ago(server.lastError.at, s.now)}:
 <dt>Speech to text</dt><dd>On each user's device (Whisper)</dd></dl></div>
 <div class="card"><h2>Users</h2>${
     stats
-      ? `<dl><dt>Accounts</dt><dd>${int(stats.users)} (${int(stats.newLast7Days)} new in 7 days)</dd><dt>Pro</dt><dd>${int(stats.pro)}</dd><dt>Free</dt><dd>${int(stats.users - stats.pro)}</dd><dt>Unused credits</dt><dd>${int(stats.credits)}</dd></dl>
+      ? `<dl><dt>Accounts</dt><dd>${int(stats.users)} (${int(stats.newLast7Days)} new in 7 days)</dd><dt>Pro</dt><dd>${int(stats.pro)}</dd><dt>Free</dt><dd>${int(stats.users - stats.pro)}</dd><dt>Session time this month</dt><dd>${minutes(stats.monthSeconds)}</dd><dt>Sessions today (UTC)</dt><dd>${int(stats.sessionsToday)}</dd><dt>Unused bought time</dt><dd>${minutes(stats.extraSeconds)}</dd></dl>
 <h2 style="margin-top:18px">Top users this month</h2>${
           s.topUsers.length
             ? `<table><thead><tr><th>User</th><th class="num">Requests</th><th class="num">Cost</th></tr></thead><tbody>${s.topUsers

@@ -1,6 +1,6 @@
 {
   "name": "@swiftcue/server",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "description": "SwiftCue API: OpenAI answers, screen solves and reports from text the app sends, accounts and plans, Stripe billing, crash reports.",
